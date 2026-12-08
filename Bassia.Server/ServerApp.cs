@@ -36,7 +36,8 @@ internal sealed class ServerApp : IAsyncDisposable
 	private readonly List<Channel<Api.WatchEvent>> watchers = [];
 	private readonly Lock watchGate = new();
 	private WebApplication? app;
-	private string? accessToken;
+	private TokenAuthenticator? authenticator;
+	private IDisposable? revocations;
 
 	public ServerApp(ServerOptions options)
 	{
@@ -152,7 +153,12 @@ internal sealed class ServerApp : IAsyncDisposable
 			await Azure.CreateIfMissingAsync();
 		}
 
-		accessToken = ResolveToken();
+		if (!options.NoAuth)
+		{
+			authenticator = new TokenAuthenticator(State, ResolveToken());
+			revocations = State.Subscribe(IServerEvents.Tokens, id => authenticator.Forget(id));
+		}
+
 		if (!await Catalog.CompleteIfEmptyAsync())
 		{
 			Console.Error.WriteLine("bassia-server: the object catalog does not cover this blob store yet (a store from before it); " +
@@ -270,31 +276,102 @@ internal sealed class ServerApp : IAsyncDisposable
 		return token;
 	}
 
-	private bool IsToken(string? presented) => presented is not null && accessToken is not null
-		&& CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(presented)), SHA256.HashData(Encoding.UTF8.GetBytes(accessToken)));
-
-	/// <summary>Every call needs the bearer token, except the health probe, the root description and signed blob URLs.</summary>
+	/// <summary>
+	/// Every call needs a bearer token - the shared one or a per-user one - except the health probe, the root description
+	/// and signed blob URLs. The caller's principal is attached to the request; a reader is refused anything that changes
+	/// the monorepo, and a service token may act for a person (bassia-43d1ca96).
+	/// </summary>
 	private async Task AuthorizeAsync(HttpContext context, RequestDelegate next)
 	{
 		var request = context.Request;
 		var path = request.Path;
-		if (accessToken is null || path.StartsWithSegments("/blobs") || path == "/healthz" || path == "/")
+		if (path.StartsWithSegments("/blobs") || path == "/healthz" || path == "/")
 		{
 			await next(context);
 			return;
 		}
 
-		var header = request.Headers.Authorization.ToString();
-		if (IsToken(header.StartsWith("Bearer ", StringComparison.Ordinal) ? header[7..] : null))
+		Principal? principal;
+		if (authenticator is null)
 		{
-			await next(context);
+			principal = Principal.Anonymous;
+		}
+		else
+		{
+			var header = request.Headers.Authorization.ToString();
+			principal = await authenticator.AuthenticateAsync(header.StartsWith("Bearer ", StringComparison.Ordinal) ? header[7..] : null, context.RequestAborted);
+		}
+
+		if (principal is null)
+		{
+			context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+			context.Response.Headers.WWWAuthenticate = "Bearer";
+			await context.Response.WriteAsJsonAsync(new Api.ErrorReply("A bearer token is required: 'Authorization: Bearer <token>' - a per-user token, or the server's own: " +
+				"a server started without -token keeps it in the file 'token' of its data folder. A revoked or expired token is refused too."), Api.Json);
 			return;
 		}
 
-		context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-		context.Response.Headers.WWWAuthenticate = "Bearer";
-		await context.Response.WriteAsJsonAsync(new Api.ErrorReply("A bearer token is required: 'Authorization: Bearer <token>'. A server started without -token keeps its own in the file 'token' of its data folder."), Api.Json);
+		if (request.Headers[Api.ActAsHeader].ToString() is { Length: > 0 } person)
+		{
+			if (principal.Shared)
+			{
+				// The shared token is served as before: it names no one, so there is no one to act for.
+			}
+			else if (principal.Role != TokenRole.Service)
+			{
+				await RefuseAsync(context, $"Only a service token may act for someone ({Api.ActAsHeader}); '{principal.User}' holds a {ServerTokens.Name(principal.Role)} token.");
+				return;
+			}
+			else
+			{
+				var role = request.Headers[Api.ActAsRoleHeader].ToString() is { Length: > 0 } text ? ParseRole(text) : TokenRole.Contributor;
+				if (role is null or TokenRole.Service)
+				{
+					await RefuseAsync(context, $"{Api.ActAsRoleHeader} must be reader, contributor or admin.");
+					return;
+				}
+
+				principal = new Principal(person.Trim(), role.Value, false, principal.TokenId, principal.User);
+			}
+		}
+
+		if (!principal.CanChange && !IsRead(request))
+		{
+			await RefuseAsync(context, $"'{principal.User}' is a reader: {request.Method} {path} changes the monorepo and needs the contributor role.");
+			return;
+		}
+
+		principal.Attach(context);
+		await next(context);
 	}
+
+	private static TokenRole? ParseRole(string text)
+	{
+		try
+		{
+			return ServerTokens.ParseRole(text);
+		}
+		catch (ArgumentException)
+		{
+			return null;
+		}
+	}
+
+	private static Task RefuseAsync(HttpContext context, string message)
+	{
+		context.Response.StatusCode = StatusCodes.Status403Forbidden;
+		return context.Response.WriteAsJsonAsync(new Api.ErrorReply(message), Api.Json);
+	}
+
+	/// <summary>The calls a reader may make: every GET, and the POSTs that only read (batched fetches and lookups).</summary>
+	private static readonly HashSet<string> ReadPosts = new(StringComparer.Ordinal)
+	{
+		"objects/fetch", "objects/have", "objects/read-urls", "trees/have", "trees/fetch", "trees/subtree", "trees/path", "paths/stat", "workspaces/get"
+	};
+
+	private static bool IsRead(HttpRequest request) =>
+		HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method) || HttpMethods.IsOptions(request.Method)
+		|| HttpMethods.IsPost(request.Method) && request.Path.StartsWithSegments(Api.Prefix, out var rest) && ReadPosts.Contains(rest.Value!.Trim('/'));
 
 	// ----- signed blob URLs -----
 
@@ -519,6 +596,8 @@ internal sealed class ServerApp : IAsyncDisposable
 		api.MapGet("/info", () => Json(new Api.Info("bassia-server", Version, options.Chunks.Min, options.Chunks.Average,
 			options.Chunks.Max, options.Storage)));
 		api.MapGet("/watch", WatchAsync);
+		api.MapGet("/whoami", (HttpContext context) => Json(Principal.Of(context).Reply()));
+		MapTokens(api);
 
 		// GetHead: mainline's head and seq.
 		api.MapGet("/main", async () =>
@@ -569,6 +648,11 @@ internal sealed class ServerApp : IAsyncDisposable
 				return Error(StatusCodes.Status400BadRequest, $"'{name}' must point at an operation of a workspace with that name.");
 			}
 
+			if (await RefuseChangeAsync(Principal.Of(request.HttpContext), op, view.Workspace) is { } refused)
+			{
+				return refused;
+			}
+
 			// A workspace head moves through the registry, which records what the server itself read from the operation.
 			if (name.IsWorkspace)
 			{
@@ -588,6 +672,20 @@ internal sealed class ServerApp : IAsyncDisposable
 		{
 			var body = await BodyAsync<Api.DeleteHeadRequest>(request);
 			var name = new HeadName(body.Name);
+			var caller = Principal.Of(request.HttpContext);
+			if (name.IsWorkspace && await RefuseWorkspaceAsync(caller, name.WorkspaceId, "delete") is { } refused)
+			{
+				return refused;
+			}
+
+			// The name of an open workspace is its owner's to give up (or an admin's); a stale reservation is anyone's to clear.
+			if (name.IsWorkspaceName && caller.Enforced && !caller.IsAdmin && await State.GetHeadAsync(name) is { } reserved
+				&& (await Repo.Objects.ReadViewAsync((await Repo.Objects.ReadOperationAsync(reserved)).View)).Workspace is { } holder
+				&& (await State.GetAsync([holder.Id])).FirstOrDefault() is { IsOpen: true } open && open.Owner != caller.User)
+			{
+				return Error(StatusCodes.Status403Forbidden, $"The name '{open.Name}' belongs to the open workspace of '{open.Owner}'; only its owner or an admin may release it.");
+			}
+
 			return name == HeadName.Main ? Error(StatusCodes.Status403Forbidden, "Mainline cannot be deleted.")
 				: name.IsCandidate ? Error(StatusCodes.Status403Forbidden, "Reconciled candidates are kept by the server.")
 				: Json(new Api.AdvanceReply(name.IsWorkspace ? await State.RemoveAsync(name.WorkspaceId, body.Expected) : await State.DeleteHeadAsync(name, body.Expected), null));
@@ -801,6 +899,11 @@ internal sealed class ServerApp : IAsyncDisposable
 		api.MapPost("/leases/acquire", async (HttpRequest request) =>
 		{
 			var body = await BodyAsync<Api.AcquireRequest>(request);
+			if (await RefuseWorkspaceAsync(Principal.Of(request.HttpContext), body.Owner, "take a lease for") is { } refused)
+			{
+				return refused;
+			}
+
 			var wait = TimeSpan.FromSeconds(Math.Clamp(body.WaitSeconds, 0, 3600));
 			var result = await State.AcquireAsync(new LeaseRequest(body.Prefix, body.Mode, body.Owner, TimeSpan.FromSeconds(Math.Max(1, body.TtlSeconds)), wait, body.Run),
 				request.HttpContext.RequestAborted);
@@ -809,11 +912,21 @@ internal sealed class ServerApp : IAsyncDisposable
 		api.MapPost("/leases/renew", async (HttpRequest request) =>
 		{
 			var body = await BodyAsync<Api.RenewRequest>(request);
+			if (await RefuseLeaseAsync(Principal.Of(request.HttpContext), body.Id) is { } refused)
+			{
+				return refused;
+			}
+
 			return Json(new Api.LeaseReply(await State.RenewAsync(body.Id, body.Token, TimeSpan.FromSeconds(Math.Max(1, body.TtlSeconds))), []));
 		});
 		api.MapPost("/leases/release", async (HttpRequest request) =>
 		{
 			var body = await BodyAsync<Api.ReleaseRequest>(request);
+			if (await RefuseLeaseAsync(Principal.Of(request.HttpContext), body.Id) is { } refused)
+			{
+				return refused;
+			}
+
 			await State.ReleaseAsync(body.Id, body.Token);
 			return Json(new Api.LeaseReply(null, []));
 		});
@@ -824,6 +937,23 @@ internal sealed class ServerApp : IAsyncDisposable
 		api.MapPost("/land", async (HttpRequest request) =>
 		{
 			var body = await BodyAsync<Api.LandRequestDto>(request);
+			var caller = Principal.Of(request.HttpContext);
+			if (caller.Enforced)
+			{
+				var workspace = await WorkspaceSummaryAsync(body.Workspace);
+				if (await RefuseWorkspaceAsync(caller, workspace?.Id ?? body.Workspace, body.DryRun ? "check" : "land") is { } refused)
+				{
+					return refused;
+				}
+
+				// A landing is recorded under the caller, or under the coding agent of the workspace's run; under no one else.
+				if (body.Agent != caller.User && (workspace is null || await Repo.FindWorkspaceAsync(workspace.Id) is not { } state
+					|| !await IsRunAgentAsync(state.Record, body.Agent)))
+				{
+					body = body with { Agent = caller.User };
+				}
+			}
+
 			var result = await Landing.LandAsync(body.ToRequest());
 			Landings.Add(1, new KeyValuePair<string, object?>("outcome", result.Outcome), new KeyValuePair<string, object?>("reconciled", result.Reconciled));
 			return Json(result);
@@ -867,6 +997,176 @@ internal sealed class ServerApp : IAsyncDisposable
 			await State.ConfirmAsync([(objectId, bytes.Length)]);
 			ObjectsStored.Add(1);
 			return Results.NoContent();
+		});
+	}
+
+	// ----- identity (bassia-43d1ca96) -----
+
+	/// <summary>
+	/// Refuses a workspace operation a per-user caller may not write: one that creates, changes or hands over a workspace
+	/// the caller does not own (admins may change anyone's), or that names an agent other than the caller or the coding
+	/// agent of a run in the workspace. The person behind every change is the workspace's owner; its agent says who or what made it.
+	/// </summary>
+	private async Task<IResult?> RefuseChangeAsync(Principal caller, Operation op, WorkspaceRecord? record)
+	{
+		if (!caller.Enforced)
+		{
+			return null;
+		}
+
+		if (op.Agent != caller.User && !(record is not null && (op.Run is not null || await IsRunAgentAsync(record, op.Agent))))
+		{
+			return Error(StatusCodes.Status403Forbidden,
+				$"The operation names '{op.Agent ?? "no one"}' as its agent, but the token is '{caller.User}'s: set user.id (bassia config set -key user.id -value {caller.User}) or BASSIA_USER to '{caller.User}'.");
+		}
+
+		if (record is null)
+		{
+			return null;
+		}
+
+		var owner = (await State.GetAsync([record.Id])).FirstOrDefault()?.Owner;
+		if (!caller.IsAdmin && owner is not null && owner != caller.User)
+		{
+			return Error(StatusCodes.Status403Forbidden, $"Workspace '{record.Name}' belongs to '{owner}'; only its owner or an admin may change it.");
+		}
+
+		if (!caller.IsAdmin && record.Owner != (owner ?? caller.User))
+		{
+			return Error(StatusCodes.Status403Forbidden, owner is null
+				? $"A new workspace is owned by whoever creates it: '{record.Name}' names '{record.Owner}', but the token is '{caller.User}'s."
+				: $"Workspace '{record.Name}' belongs to '{owner}'; only an admin may hand it to '{record.Owner}'.");
+		}
+
+		return null;
+	}
+
+	/// <summary>
+	/// Whether <paramref name="agent"/> is the coding agent of a run in the workspace: the run it records, or the author of
+	/// its working commit when a run made it (an agentic run's operations and landing name its agent, not its person).
+	/// </summary>
+	private async Task<bool> IsRunAgentAsync(WorkspaceRecord record, string? agent)
+	{
+		if (agent is null)
+		{
+			return false;
+		}
+
+		if (record.Run?.Agent == agent)
+		{
+			return true;
+		}
+
+		var author = (await Repo.Objects.ReadCommitAsync(record.Working)).Author;
+		return author.Run is not null && author.Agent == agent;
+	}
+
+	/// <summary>Refuses a per-user caller who is not an admin an action on a workspace someone else owns (or one the registry does not know).</summary>
+	private async Task<IResult?> RefuseWorkspaceAsync(Principal caller, string workspace, string action)
+	{
+		if (!caller.Enforced || caller.IsAdmin)
+		{
+			return null;
+		}
+
+		var summary = (await State.GetAsync([workspace])).FirstOrDefault();
+		return summary is null
+			? Error(StatusCodes.Status403Forbidden, $"There is no workspace '{workspace}' that '{caller.User}' owns to {action}.")
+			: summary.Owner != caller.User
+				? Error(StatusCodes.Status403Forbidden, $"Workspace '{summary.Name}' belongs to '{summary.Owner}'; only its owner or an admin may {action} it.")
+				: null;
+	}
+
+	/// <summary>Refuses a per-user caller a lease held for a workspace they do not own; a lease that is gone is left to the store to report.</summary>
+	private async Task<IResult?> RefuseLeaseAsync(Principal caller, string id)
+	{
+		if (!caller.Enforced || caller.IsAdmin || await State.GetAsync(id) is not { } lease)
+		{
+			return null;
+		}
+
+		return await RefuseWorkspaceAsync(caller, lease.Owner, $"renew or release the lease on '{lease.Prefix}' of");
+	}
+
+	/// <summary>A workspace by id, else by an unambiguous name or prefix.</summary>
+	private async Task<WorkspaceSummary?> WorkspaceSummaryAsync(string reference) =>
+		(await State.GetAsync([reference])).FirstOrDefault() ?? (await State.FindAsync(reference) is [var only] ? only : null);
+
+	/// <summary>The longest a service token may make a token for (a run's): one day.</summary>
+	private static readonly TimeSpan ServiceIssueLimit = TimeSpan.FromDays(1);
+
+	/// <summary>The default lifetime of a token an admin issues, when the request names none.</summary>
+	public static readonly TimeSpan DefaultTokenLifetime = TimeSpan.FromDays(90);
+
+	/// <summary>
+	/// Token management: admins issue, list and revoke any token; a service token (acting as itself) issues short-lived
+	/// tokens for people - a run's - and revokes those it issued. The shared token counts as an admin.
+	/// </summary>
+	private void MapTokens(RouteGroupBuilder api)
+	{
+		api.MapGet("/tokens", async (HttpContext context) =>
+		{
+			var caller = Principal.Of(context);
+			return caller.Role != TokenRole.Admin || caller.Via is not null
+				? Error(StatusCodes.Status403Forbidden, $"Listing tokens needs the admin role; '{caller.User}' is {ServerTokens.Name(caller.Role)}.")
+				: Json((await State.ListTokensAsync()).Select(Api.TokenReply.From).ToList());
+		});
+		api.MapPost("/tokens/issue", async (HttpRequest request) =>
+		{
+			var caller = Principal.Of(request.HttpContext);
+			var body = await BodyAsync<Api.TokenIssueRequest>(request);
+			if (ParseRole(body.Role) is not { } role)
+			{
+				return Error(StatusCodes.Status400BadRequest, $"'{body.Role}' is not a role: use reader, contributor, admin or service.");
+			}
+
+			if (string.IsNullOrWhiteSpace(body.User))
+			{
+				return Error(StatusCodes.Status400BadRequest, "A token needs a user.");
+			}
+
+			TimeSpan? lifetime = body.ExpiresDays switch
+			{
+				null => DefaultTokenLifetime,
+				<= 0 => null,
+				var days => TimeSpan.FromDays(days.Value)
+			};
+			if (caller.Via is null && caller.Role == TokenRole.Service)
+			{
+				if (role == TokenRole.Service || lifetime is null || lifetime > ServiceIssueLimit)
+				{
+					return Error(StatusCodes.Status403Forbidden, "A service token issues only reader, contributor or admin tokens that expire within a day.");
+				}
+			}
+			else if (caller.Role != TokenRole.Admin || caller.Via is not null)
+			{
+				return Error(StatusCodes.Status403Forbidden, $"Issuing tokens needs the admin role; '{caller.User}' is {ServerTokens.Name(caller.Role)}.");
+			}
+
+			var issued = await State.IssueAsync(body.User, role, body.Label, DateTimeOffset.UtcNow + lifetime, caller.User);
+			return Json(new Api.TokenIssuedReply(issued.Token, Api.TokenReply.From(issued.Info)));
+		});
+		api.MapPost("/tokens/revoke", async (HttpRequest request) =>
+		{
+			var caller = Principal.Of(request.HttpContext);
+			var body = await BodyAsync<Api.TokenRevokeRequest>(request);
+			var found = await State.FindTokenAsync(body.Id);
+			var own = found is { } token && token.Info.IssuedBy == caller.User && caller.Role == TokenRole.Service && caller.Via is null;
+			if (!own && (caller.Role != TokenRole.Admin || caller.Via is not null))
+			{
+				return Error(StatusCodes.Status403Forbidden, caller.Role == TokenRole.Service
+					? "A service token revokes only the tokens it issued."
+					: $"Revoking tokens needs the admin role; '{caller.User}' is {ServerTokens.Name(caller.Role)}.");
+			}
+
+			if (found is null)
+			{
+				return Error(StatusCodes.Status404NotFound, $"No token '{body.Id}'.");
+			}
+
+			var revoked = await State.RevokeAsync(body.Id);
+			authenticator?.Forget(body.Id);
+			return Json(new Api.TokenRevokeReply(revoked));
 		});
 	}
 
@@ -1021,6 +1321,7 @@ internal sealed class ServerApp : IAsyncDisposable
 
 		await stopping.CancelAsync();
 		nodes?.Dispose();
+		revocations?.Dispose();
 		if (backfill is not null)
 		{
 			await backfill;

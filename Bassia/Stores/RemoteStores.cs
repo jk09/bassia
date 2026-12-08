@@ -8,13 +8,14 @@ using Bassia.Core.Model;
 using Bassia.Core.Storage;
 using Bassia.Core.Version;
 
-/// <summary>A connection to a <c>bassia-server</c>: its base URL and the optional shared token.</summary>
+/// <summary>A connection to a <c>bassia-server</c>: its base URL and the optional token (the server's shared one or a per-user one).</summary>
 public sealed class ServerConnection : IDisposable
 {
 	/// <summary>Chunks at least this large go to blob storage directly on a signed URL.</summary>
 	public const int DirectTransferThreshold = 256 * 1024;
 
-	public ServerConnection(string url, string? token = null, HttpMessageHandler? handler = null)
+	/// <param name="headers">Sent with every API call (not with signed blob URLs): a service's <see cref="Api.ActAsHeader"/> for the person it acts for.</param>
+	public ServerConnection(string url, string? token = null, HttpMessageHandler? handler = null, IReadOnlyDictionary<string, string>? headers = null)
 	{
 		BaseUrl = url.TrimEnd('/');
 		// Replies are compressed by the server when asked (structural objects and JSON compress well).
@@ -26,6 +27,11 @@ public sealed class ServerConnection : IDisposable
 		if (token is not null)
 		{
 			Http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+		}
+
+		foreach (var (name, value) in headers ?? new Dictionary<string, string>())
+		{
+			Http.DefaultRequestHeaders.TryAddWithoutValidation(name, value);
 		}
 
 		// Signed blob URLs carry their own authorization and may point at another host (S3).

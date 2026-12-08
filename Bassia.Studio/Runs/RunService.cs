@@ -6,6 +6,7 @@ using System.Text;
 using Bassia.Core.Model;
 using Bassia.Core.Storage;
 using Bassia.Core.Version;
+using Bassia.Stores;
 
 /// <summary>A run to start: a task (prompt or command) in a new workspace, or a replay of a workspace's recorded task.</summary>
 public sealed record RunSpec(
@@ -56,6 +57,9 @@ public sealed class StudioRun(string runId, RunSpec spec, string user, string to
 	public string? Message { get; internal set; }
 
 	public bool StopRequested { get; internal set; }
+
+	/// <summary>The id of the server token Studio issued for this run (bassia-43d1ca96), revoked when it finishes; null with the shared token.</summary>
+	internal string? ServerTokenId { get; set; }
 
 	internal List<string> Lines { get; } = [];
 
@@ -210,7 +214,24 @@ public sealed class RunService(MonorepoClient client, StudioOptions options, IRu
 			[JobVariables.ReportToken] = token,
 			[JobVariables.User] = user.Name
 		};
-		if (host is LocalProcessRunHost && options.Token is { } serverToken)
+		Api.TokenIssuedReply? issued;
+		try
+		{
+			issued = await client.IssueRunTokenAsync(user, runId, ct);
+		}
+		catch (VersionException ex)
+		{
+			Finish(run, StudioRunStatus.LaunchFailed, $"The server would not issue the run a token: {ex.Message}");
+			throw new VersionException(run.Message!);
+		}
+
+		if (issued is not null)
+		{
+			// Studio holds a service token: the job gets a token of the run's user's own, never Studio's (bassia-43d1ca96).
+			environment[JobVariables.Token] = issued.Token;
+			run.ServerTokenId = issued.Info.Id;
+		}
+		else if (host is LocalProcessRunHost && options.Token is { } serverToken)
 		{
 			// A cloud job reads the server token from the job's secret instead.
 			environment[JobVariables.Token] = serverToken;
@@ -277,7 +298,26 @@ public sealed class RunService(MonorepoClient client, StudioOptions options, IRu
 		run.Status = status;
 		run.Message = message ?? run.Message;
 		run.Finished = DateTimeOffset.UtcNow;
+		if (run.ServerTokenId is { } tokenId)
+		{
+			run.ServerTokenId = null;
+			_ = RevokeAsync(tokenId);
+		}
+
 		Changed?.Invoke(run);
+	}
+
+	/// <summary>Revokes a finished run's token; one that cannot be revoked now expires within a day anyway.</summary>
+	private async Task RevokeAsync(string tokenId)
+	{
+		try
+		{
+			await client.RevokeTokenAsync(tokenId);
+		}
+		catch (Exception ex) when (ex is not OutOfMemoryException)
+		{
+			Console.Error.WriteLine($"bassia-studio: could not revoke run token {tokenId}: {ex.Message}; it expires within a day.");
+		}
 	}
 
 	/// <summary>Asks a run to stop; kills its job if it has not stopped after the grace period.</summary>

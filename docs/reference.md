@@ -554,13 +554,59 @@ least recently used evicted first.
 clients and any other client, in the cloud or local. `GET /` answers a short JSON description (`service`, `version`,
 `api`, `health`); any other path outside the API is a JSON 404.
 
-The server is closed by default: the API needs one shared bearer token, `Authorization: Bearer <t>` - `-token <t>`, or
-without it one the server generates on first start and keeps in `<data>/token` (owner-only on Unix). Its log names the
-file, never the token. Clients pass it as `bassia clone -token <t>` (or `server.token`, `BASSIA_SERVER_TOKEN`), Studio
-as `-token`. Neither a cookie nor a `?token=` query parameter authenticates. A call without the token is a JSON 401
-with `WWW-Authenticate: Bearer`. `-no-auth` (`BASSIA_SERVER_NO_AUTH`) serves everyone, with a warning in the log.
-`/healthz`, `/` and signed `/blobs` URLs need no token. The token travels in clear over plain HTTP: beyond one machine,
-put TLS in front. People's own identities and roles are Studio's (`-auth entra`).
+The server is closed by default: every API call needs a bearer token, `Authorization: Bearer <t>`. Neither a cookie
+nor a `?token=` query parameter authenticates. A call without a valid token is a JSON 401 with
+`WWW-Authenticate: Bearer`. `-no-auth` (`BASSIA_SERVER_NO_AUTH`) serves everyone, with a warning in the log.
+`/healthz`, `/` and signed `/blobs` URLs need no token. Tokens travel in clear over plain HTTP: beyond one machine, put
+TLS in front. There are two kinds:
+
+- **The shared token**: `-token <t>`, or without it one the server generates on first start and keeps in
+  `<data>/token` (owner-only on Unix). Its log names the file, never the token. Its holder is a built-in admin named
+  `server`, served exactly as before per-user tokens: the server records whatever user the client claims.
+- **Per-user tokens** (feature record `bassia-43d1ca96`): each person or client gets a token of their own, with a user
+  and a role. The server keeps only the SHA-256 of each one, shows a new token once, and records its holder as the
+  owner and agent of what they change, whatever the client claims.
+
+Clients pass their token as `bassia clone -token <t>` (or `server.token`, `BASSIA_SERVER_TOKEN`), Studio as `-token`.
+A clone made with a per-user token sets `user.id` to the token's user; `bassia whoami` shows who the server takes a
+clone for and whether its `user.id` matches.
+
+| Role | May |
+| --- | --- |
+| `reader` | read: every `GET`, and the `POST`s that only read (`objects/fetch`, `objects/have`, `objects/read-urls`, `trees/have\|fetch\|subtree\|path`, `paths/stat`, `workspaces/get`) |
+| `contributor` | also create workspaces, change and land the ones it owns, and take, renew and release leases for them |
+| `admin` | also change, land and lease anyone's workspaces (as itself), and issue, list and revoke tokens |
+| `service` | act for a person (Studio): with `X-Bassia-Act-As: <user>` and `X-Bassia-Act-As-Role: reader\|contributor\|admin` (default contributor) a call is made as that person with that role; without them, as itself with admin rights. It issues only tokens that expire within a day (a run's) and revokes only those |
+
+With a per-user token, the server refuses (403, naming the reason):
+
+- a workspace head moved to a workspace the caller neither owns nor creates as its owner, or that hands a workspace to
+  another owner;
+- an operation whose `agent` is neither the caller ("set `user.id` to ...") nor the coding agent of a run in the
+  workspace (an agentic run's operations name its agent - `claude`, say - and the workspace's owner names its person);
+- a lease taken, renewed or released for a workspace of someone else's (leases are held for workspaces);
+- a landing or check of someone else's workspace. A landing is recorded under the caller, or under the coding agent
+  of the workspace's run; a request naming anyone else is recorded under the caller.
+
+Admins pass the ownership checks but not the agent check: they change anyone's workspace as themselves. The person
+behind every change is thus its workspace's owner, which only its owner (or an admin) changes; an operation's agent
+says who or what made it. Commit authors are not checked. A revoked or expired token gets the same 401 as an unknown one:
+a node caches a token for at most five seconds, and a revocation clears it at once on every node (they hear it from
+PostgreSQL).
+
+Tokens are managed by admins, from a clone, or on the database:
+
+```sh
+bassia token issue -user alice -role contributor [-label laptop] [-expires-days 90|0]   # the token is in the result, once
+bassia token list                                                                        # ids, users, roles, status - never secrets
+bassia token revoke -id 3f9a0c12b4de
+bassia-server token issue -postgres <conn> -user ops -role admin                       # the first admin, with no server running
+bassia-server token list|revoke -postgres <conn> ...
+```
+
+Tokens expire after 90 days unless issued with `-expires-days 0`. The API is `GET /api/v1/whoami`,
+`GET /api/v1/tokens`, `POST /api/v1/tokens/issue` and `POST /api/v1/tokens/revoke`. People's own identities and roles
+in Studio come from Studio's sign-in (`-auth entra`); with a service token Studio passes them on to the server.
 
 A browser application on another origin can call the API once the server lists its origin:
 `-cors-origin https://app.example.com,http://localhost:5173` (`BASSIA_SERVER_CORS_ORIGIN`). Preflight requests then
@@ -633,6 +679,11 @@ tree. Until sign-in is configured it acts as one user with one role: `-user <nam
 default `studio`) and `-role reader|contributor|admin` (default `admin`). Readers only look; contributors change their
 own workspaces and leases; admins anyone's.
 
+Give Studio a `service` token (`bassia token issue -user studio -role service -expires-days 0`) and the server enforces
+the same: Studio then calls it as the person acting (`X-Bassia-Act-As`, with their role), so what they change is
+recorded under their name and a reader in Studio is a reader on the server. With the shared token Studio is trusted as
+before, and its own checks are the only ones.
+
 For development, `-exit-button true` (or `BASSIA_STUDIO_EXIT_BUTTON=true`) adds an Exit button to the toolbar, shown to admins only, that stops Studio like Ctrl+C in the console. It is off by default.
 
 An unreachable server or a missing path is shown as a message on the page.
@@ -666,6 +717,11 @@ The images are `deploy/docker/{server,studio,worker}.Dockerfile`; `deploy/docker
 `-public-url` is where jobs reach Studio and `-job-server` where they reach the server, when those differ from Studio's
 own addresses.
 
+With a service token, Studio issues each run a token of the run's user's own (their role, valid for a day, labelled
+`studio run <id>`) and revokes it when the run ends. The job gets it as `BASSIA_JOB_TOKEN` in place of the job's secret,
+so Studio's own token never leaves Studio. With the shared token, a local job gets the shared token and a cloud job its
+secret, as before.
+
 Every job runs `bassia agent job`: it clones the server (`BASSIA_JOB_SERVER`, `BASSIA_JOB_TOKEN`) into a fresh folder and
 runs the `agent start` or `agent replay` command in `BASSIA_JOB_ARGS` (a JSON array) as `BASSIA_USER`, so the run's
 workspace, recipe, run record, leases and landing are the CLI's. With `BASSIA_REPORT_URL` and `BASSIA_REPORT_TOKEN` set,
@@ -685,7 +741,7 @@ where a setting has one, wins over the file. Repository policy is not a setting:
 | `agent.model` | | Passed to the agent as `--model`. |
 | `agent.snapshot_quiet` | `2` | While an agent runs, snapshot its workspace once its files have been quiet this many seconds, so the server reconciles it before it lands; `0` turns it off. |
 | `server.url` | | The server a client talks to (set by `bassia clone`). |
-| `server.token` (`BASSIA_SERVER_TOKEN`) | | The server's shared token. |
+| `server.token` (`BASSIA_SERVER_TOKEN`) | | Your token for the server: a per-user one, or the server's shared token. |
 | `merge.semantic_driver` | `weave-driver` | The driver of the semantic policy, git merge-driver style (`%O %A %B`); `off` disables it. The release packages bundle it. |
 | `land.validate` | | A shell command a machine-merged tree must pass before it lands (local monorepo). |
 | `workspace.clone` | `auto` | On Windows, block-clone workspace files from `.bassia/clones` on a Dev Drive (or another block-cloning ReFS volume); `off` always writes them. |

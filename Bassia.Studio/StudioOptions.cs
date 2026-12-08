@@ -9,7 +9,7 @@ public sealed record StudioOptions
 	/// <summary>The base URL of the <c>bassia-server</c> (e.g. http://localhost:8080).</summary>
 	public required string Server { get; init; }
 
-	/// <summary>The server's bearer token, if it requires one.</summary>
+	/// <summary>Studio's bearer token for the server: a service token (bassia-43d1ca96), or the server's shared token.</summary>
 	public string? Token { get; init; }
 
 	/// <summary>Where Studio listens.</summary>

@@ -5,6 +5,7 @@ using Bassia.Cli;
 using Bassia.Core.Model;
 using Bassia.Core.Version;
 using Bassia.Interop;
+using Bassia.Stores;
 using static Bassia.CliCommands.Results;
 
 /// <summary>Commands over the monorepo as a whole: create or clone one, its status and settings, import and export, maintenance.</summary>
@@ -332,5 +333,99 @@ internal static class MonorepoCommands
 		return ok
 			? Ok(invocation, $"Checked {report.Checked} blob(s) and {report.TreesChecked} tree(s): every one matches its id.", data)
 			: Fail(invocation, $"Checked {report.Checked} blob(s) and {report.TreesChecked} tree(s): {report.Corrupt.Count} corrupt, {report.Unreadable.Count} unreadable.", data);
+	}
+}
+
+/// <summary><c>bassia whoami</c> and <c>bassia token ...</c>: who the server takes this clone for, and per-user tokens (bassia-43d1ca96).</summary>
+internal static class TokenCommands
+{
+	public static async Task<int> WhoAmIAsync(Invocation invocation)
+	{
+		using var monorepo = Monorepo.Current();
+		if (monorepo.Server is not { } server)
+		{
+			return Ok(invocation, $"This is a local monorepo: you act as '{monorepo.User}' (user.id, else BASSIA_USER, else the login name).",
+				new Dictionary<string, object?> { ["user"] = monorepo.User, ["local"] = true });
+		}
+
+		var who = await server.GetAsync<Api.WhoAmIReply>("whoami");
+		var data = new Dictionary<string, object?>
+		{
+			["user"] = monorepo.User,
+			["server_user"] = who.User,
+			["role"] = who.Role,
+			["shared_token"] = who.Shared,
+			["token_id"] = who.TokenId,
+			["via"] = who.Via
+		};
+		if (who.Shared)
+		{
+			return Ok(invocation, $"You hold the server's shared token: the server records you as '{monorepo.User}', the name this clone gives (user.id or BASSIA_USER).", data);
+		}
+
+		return who.User == monorepo.User
+			? Ok(invocation, $"You are '{who.User}' ({who.Role}) on the server, token {who.TokenId}.", data)
+			: Fail(invocation, $"Your token is '{who.User}'s ({who.Role}), but this clone acts as '{monorepo.User}': the server refuses changes that name another user. " +
+				$"Run 'bassia config set -key user.id -value {who.User}' (and unset BASSIA_USER).", data);
+	}
+
+	private static ServerConnection ServerOf(Monorepo monorepo) =>
+		monorepo.Server ?? throw new MonorepoException("Tokens belong to a bassia-server: run this in a clone ('bassia clone -from <url>').");
+
+	public static async Task<int> ListAsync(Invocation invocation)
+	{
+		using var monorepo = Monorepo.Current();
+		var tokens = await ServerOf(monorepo).GetAsync<List<Api.TokenReply>>("tokens");
+		var now = DateTimeOffset.UtcNow;
+		string Status(Api.TokenReply token) => token.Revoked is not null ? "revoked" : token.Expires is { } expires && expires <= now ? "expired" : "live";
+		return Ok(invocation, $"{tokens.Count} token(s), {tokens.Count(token => Status(token) == "live")} live.", new Dictionary<string, object?>
+		{
+			["table"] = Table(["ID", "USER", "ROLE", "STATUS", "EXPIRES", "LAST USED", "LABEL"], tokens.Select(token => (IReadOnlyList<string>)
+				[token.Id, token.User, token.Role, Status(token), Time(token.Expires) ?? "never", Time(token.LastUsed) ?? "", token.Label ?? ""])),
+			["token"] = Tables(tokens, token => new Dictionary<string, object?>
+			{
+				["id"] = token.Id,
+				["user"] = token.User,
+				["role"] = token.Role,
+				["status"] = Status(token),
+				["label"] = token.Label,
+				["created"] = Time(token.Created),
+				["expires"] = Time(token.Expires),
+				["last_used"] = Time(token.LastUsed),
+				["revoked"] = Time(token.Revoked),
+				["issued_by"] = token.IssuedBy
+			})
+		});
+	}
+
+	public static async Task<int> IssueAsync(Invocation invocation)
+	{
+		using var monorepo = Monorepo.Current();
+		double? days = invocation.Get("expires-days") is { } text
+			? double.Parse(text, System.Globalization.CultureInfo.InvariantCulture)
+			: null;
+		var issued = await ServerOf(monorepo).PostAsync<Api.TokenIssuedReply>("tokens/issue",
+			new Api.TokenIssueRequest(invocation.Require("user"), invocation.Require("role"), invocation.Get("label"), days));
+		var info = issued.Info;
+		return Ok(invocation, $"Issued token {info.Id} for '{info.User}' ({info.Role}, {(info.Expires is { } expires ? "expires " + Time(expires) : "no expiry")}). " +
+			$"It is shown only now: give it to them for 'bassia clone -from {monorepo.Url} -token <token>'.",
+			new Dictionary<string, object?>
+			{
+				["token"] = issued.Token,
+				["id"] = info.Id,
+				["user"] = info.User,
+				["role"] = info.Role,
+				["expires"] = Time(info.Expires)
+			});
+	}
+
+	public static async Task<int> RevokeAsync(Invocation invocation)
+	{
+		using var monorepo = Monorepo.Current();
+		var id = invocation.Require("id");
+		var reply = await ServerOf(monorepo).PostAsync<Api.TokenRevokeReply>("tokens/revoke", new Api.TokenRevokeRequest(id));
+		return reply.Revoked
+			? Ok(invocation, $"Revoked token {id}: its next call is refused.", new Dictionary<string, object?> { ["id"] = id, ["revoked"] = true })
+			: Fail(invocation, $"Token {id} was already revoked.", new Dictionary<string, object?> { ["id"] = id, ["revoked"] = false });
 	}
 }

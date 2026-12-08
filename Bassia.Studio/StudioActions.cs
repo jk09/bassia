@@ -33,7 +33,7 @@ public sealed class StudioActions(MonorepoClient client, StudioUser user)
 
 	private async Task<(Repository Repo, WorkspaceService Service)> OpenAsync(CancellationToken ct)
 	{
-		var repo = await client.OpenAsync(ct);
+		var (repo, _) = await client.ForAsync(user, ct);
 		return (repo, new WorkspaceService(repo));
 	}
 
@@ -219,7 +219,7 @@ public sealed class StudioActions(MonorepoClient client, StudioUser user)
 	{
 		var (repo, _) = await OpenAsync(ct);
 		var state = await repo.ResolveWorkspaceAsync(workspace, ct);
-		return await client.Landing.LandAsync(new LandRequest(state.Id, DryRun: true, Agent: user.Name), ct);
+		return await (await client.ForAsync(user, ct)).Landing.LandAsync(new LandRequest(state.Id, DryRun: true, Agent: user.Name), ct);
 	}
 
 	/// <summary>
@@ -238,7 +238,7 @@ public sealed class StudioActions(MonorepoClient client, StudioUser user)
 		var (repo, _) = await OpenAsync(ct);
 		var state = await OwnedAsync(repo, workspace, ct);
 		var leases = (await repo.Leases.ListAsync(null, ct)).Where(lease => lease.Owner == state.Id).Select(lease => new LeaseToken(lease.Id, lease.Token)).ToList();
-		return await client.Landing.LandAsync(new LandRequest(state.Id, Leases: leases, Agent: user.Name), ct);
+		return await (await client.ForAsync(user, ct)).Landing.LandAsync(new LandRequest(state.Id, Leases: leases, Agent: user.Name), ct);
 	}
 
 	// ----- conflicts -----

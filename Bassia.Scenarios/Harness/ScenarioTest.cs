@@ -85,13 +85,14 @@ public abstract class ScenarioTest : IAsyncLifetime
 
 	/// <summary>
 	/// A client of the server: <c>bassia clone -from &lt;server&gt; -path &lt;folder&gt; -token &lt;t&gt;</c>, acting as
-	/// <paramref name="user"/> (<c>BASSIA_USER</c>). Its trees are cached in a schema of the local PostgreSQL.
+	/// <paramref name="user"/> (<c>BASSIA_USER</c>). Its trees are cached in a schema of the local PostgreSQL. The token
+	/// is the server's shared one unless <paramref name="token"/> names another (a per-user token).
 	/// </summary>
-	protected async Task<ScenarioClient> CloneAsync(string name = "alice", string? user = null)
+	protected async Task<ScenarioClient> CloneAsync(string name = "alice", string? user = null, string? token = null)
 	{
 		var running = await ServerAsync();
 		var client = new ScenarioClient(this, Path.Combine(Folder, name), user ?? name);
-		var cloned = await client.OkInAsync(Folder, "clone", "-from", running.Url, "-path", client.Root, "-token", running.Token);
+		var cloned = await client.OkInAsync(Folder, "clone", "-from", running.Url, "-path", client.Root, "-token", token ?? running.Token);
 		Assert.Equal(running.Url.TrimEnd('/'), cloned.Str("url").TrimEnd('/'));
 		clients.Add(client);
 		return client;

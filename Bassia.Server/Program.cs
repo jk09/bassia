@@ -11,6 +11,7 @@ using Bassia.Stores;
 /// bassia-server gc -data <folder> -postgres <connection string> [-grace-hours 24] [-retention-days 14] [-dry-run]
 /// bassia-server scrub -data <folder> -postgres <connection string> [-sample <n>]
 /// bassia-server migrate -postgres <connection string> [-check]
+/// bassia-server token issue|list|revoke -postgres <connection string> ...
 /// </code>
 /// Every switch can also come from a <c>BASSIA_SERVER_*</c> environment variable (containers).
 /// </summary>
@@ -24,10 +25,13 @@ internal static class Program
 		  bassia-server gc -data <folder> -postgres <connection string> [-grace-hours <n>] [-retention-days <n>] [-dry-run] [-reconcile]   collect unreferenced blobs
 		  bassia-server scrub -data <folder> -postgres <connection string> [-sample <n>]                                      re-hash stored blobs and trees
 		  bassia-server migrate -postgres <connection string> [-check]                                                         migrate the PostgreSQL schema (or check it)
+		  bassia-server token issue -postgres <connection string> -user <name> -role reader|contributor|admin|service [-label <text>] [-expires-days <n>|0]
+		  bassia-server token list -postgres <connection string>
+		  bassia-server token revoke -postgres <connection string> -id <token id>                                             per-user tokens, on the database
 		The server migrates its schema on start under a lock; -migrate verify makes it only check and refuse an outdated one.
 		The state (heads, path index, leases) lives in PostgreSQL; -data holds the signing key and the local-disk blobs.
 		The server is a Web API under /api/v1 (Bassia Studio is its web UI). It needs a bearer token: -token, or without it
-		one generated into <data>/token. -no-auth serves everyone. -cors-origin lets browser apps on those origins call it.
+		one generated into <data>/token, or a per-user token (bassia-server token issue; then 'bassia server token' as an admin). -no-auth serves everyone. -cors-origin lets browser apps on those origins call it.
 		Switches may also come from BASSIA_SERVER_<NAME> environment variables (BASSIA_SERVER_DATA, BASSIA_SERVER_TOKEN, ...).
 		""";
 
@@ -46,6 +50,11 @@ internal static class Program
 			if (command == "migrate")
 			{
 				return Migrate(rest);
+			}
+
+			if (command == "token")
+			{
+				return await TokenAsync(rest);
 			}
 
 			var options = ServerOptions.Parse(rest);
@@ -131,6 +140,57 @@ internal static class Program
 		}
 
 		return 0;
+	}
+
+	/// <summary>
+	/// <c>bassia-server token issue|list|revoke</c>: per-user tokens straight on the database, for the first admin (and
+	/// for an operator without one). Needs no data folder and no running server; a running server sees the change at once.
+	/// </summary>
+	private static async Task<int> TokenAsync(IReadOnlyList<string> args)
+	{
+		var action = args.Count > 0 && !args[0].StartsWith('-') ? args[0] : throw new ArgumentException("token needs an action: issue, list or revoke.");
+		var postgres = Switch(args, "postgres") ?? (Environment.GetEnvironmentVariable("BASSIA_SERVER_POSTGRES") is { Length: > 0 } value ? value : null)
+			?? throw new ArgumentException("-postgres <connection string> is required (or BASSIA_SERVER_POSTGRES).");
+		await using var state = new PostgresState(postgres);
+		switch (action)
+		{
+			case "issue":
+			{
+				var user = Switch(args, "user") ?? throw new ArgumentException("token issue needs -user <name>.");
+				var role = ServerTokens.ParseRole(Switch(args, "role") ?? throw new ArgumentException("token issue needs -role reader|contributor|admin|service."));
+				var days = Switch(args, "expires-days") is { } text ? double.Parse(text, System.Globalization.CultureInfo.InvariantCulture) : ServerApp.DefaultTokenLifetime.TotalDays;
+				var issued = await state.IssueAsync(user, role, Switch(args, "label"), days > 0 ? DateTimeOffset.UtcNow.AddDays(days) : null, "bassia-server token issue");
+				Console.Error.WriteLine($"bassia-server: issued token {issued.Info.Id} for '{issued.Info.User}' ({ServerTokens.Name(issued.Info.Role)}, " +
+					$"{(issued.Info.Expires is { } expires ? "expires " + expires.ToString("u") : "no expiry")}). It is shown only now:");
+				Console.Out.WriteLine(issued.Token);
+				return 0;
+			}
+
+			case "list":
+				foreach (var token in await state.ListTokensAsync())
+				{
+					var status = token.Revoked is not null ? "revoked" : token.IsLive(DateTimeOffset.UtcNow) ? "live" : "expired";
+					Console.Out.WriteLine($"{token.Id}  {token.User}  {ServerTokens.Name(token.Role)}  {status}  created {token.Created:u}" +
+						$"{(token.Expires is { } expires ? $"  expires {expires:u}" : "")}{(token.LastUsed is { } used ? $"  used {used:u}" : "")}{(token.Label is { } label ? $"  {label}" : "")}");
+				}
+
+				return 0;
+			case "revoke":
+			{
+				var id = Switch(args, "id") ?? throw new ArgumentException("token revoke needs -id <token id>.");
+				if (!await state.RevokeAsync(id))
+				{
+					Console.Error.WriteLine($"bassia-server: no live token '{id}'.");
+					return 1;
+				}
+
+				Console.Error.WriteLine($"bassia-server: revoked token {id}.");
+				return 0;
+			}
+
+			default:
+				throw new ArgumentException($"Unknown token action '{action}': use issue, list or revoke.");
+		}
 	}
 
 	private static string? Switch(IReadOnlyList<string> args, string name)

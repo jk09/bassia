@@ -180,8 +180,14 @@ side, instead of as a wall of hunks.
 bassia-server -data /srv/bassia -postgres "<connection string>" -url http://0.0.0.0:8080 -token <token>          # blobs on local disk; without -token it generates one in <data>/token
 bassia-server -data /srv/bassia -postgres "<connection string>" -storage s3 -bucket acme-bassia -token <token>   # blobs on S3
 bassia-server -data /srv/bassia -postgres "<connection string>" -storage azure -azure-url https://acme.blob.core.windows.net/bassia
+bassia-server token issue -postgres "<connection string>" -user ops -role admin       # the first admin's own token
+bassia token issue -user alice -role contributor                                        # (as an admin) a token for each person or client
 bassia clone -from http://bassia.example.com:8080 -path ~/acme -token <token>         # a client
 ```
+
+Each person and client can have a token of their own, with a role (reader, contributor, admin, or service for Studio):
+the server records them as the owner and agent of what they change and refuses changes made in anyone else's name.
+The server's own token still works as before. See "Bassia server" in [`docs/reference.md`](docs/reference.md).
 
 The version core reaches storage only through a few small interfaces - objects, heads, the path index, leases, the workspace registry and trees - so
 the same core runs in a local monorepo (`bassia init`: a local-disk blob container and a local PostgreSQL) and in `bassia-server`
