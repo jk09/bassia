@@ -32,7 +32,7 @@ the stack, and companion commands report, stop and purge it.
 - [x] Without a running Docker daemon, it fails fast with a clear message.
 - [x] Clients on the host can clone the stack's server and move large chunks through Azurite's SAS URLs.
 - [x] A Claude Code skill (`/bassia-dev`), the README, `docs/reference.md` and CLAUDE.md describe it.
-- [ ] CI exercises it: the `Dev stack` job runs `dev-up`, checks Studio's pages and purges.
+- [x] CI exercises it: the `Dev stack` job runs `dev-up`, checks Studio's pages and purges.
 
 ## Approach
 
@@ -61,7 +61,7 @@ the stack, and companion commands report, stop and purge it.
 - [x] Open questions answered.
 - [x] Compose stack and `dev-*` commands, verified locally in Docker.
 - [x] Skill, README, reference docs and CLAUDE.md.
-- [ ] CI job green.
+- [x] CI job green (PR #96: `Dev stack (compose)` passed with the full build).
 
 ## Validation
 
