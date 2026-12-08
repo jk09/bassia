@@ -1129,6 +1129,33 @@ pwsh scripts/bassia-local-cloud.ps1 down      # stop; -Purge also deletes the da
 - `test` refuses to run while a service is down, since the cloud tests check nothing without them. The `Local cloud`
   CI jobs run `up`, `smoke`, `test -Filter cloud` and `down -Purge` in Docker on Linux and natively on Windows.
 
+#### The dev stack: Azurite, PostgreSQL, bassia-server and Bassia Studio in containers
+
+`deploy/docker/compose.dev.yml` runs the whole backend and its web UI in Docker. The server and Studio images are built
+from this checkout (`deploy/docker/{server,studio}.Dockerfile`). The `dev-*` commands of the same script drive it (the
+`/bassia-dev` skill runs them):
+
+```sh
+pwsh scripts/bassia-local-cloud.ps1 dev-up       # build, start or update, wait for /healthz, print the URLs, open Studio
+                                                 # -NoBuild -NoBrowser -StudioPort 5280 -Port 8180 -BlobPort 10100 -PostgresPort 55433 -Token <t>
+pwsh scripts/bassia-local-cloud.ps1 dev-status   # each service up or down; exit 1 when one is down
+pwsh scripts/bassia-local-cloud.ps1 dev-token    # the server's token, for bassia clone -token
+pwsh scripts/bassia-local-cloud.ps1 dev-logs     # the last 200 lines of each service
+pwsh scripts/bassia-local-cloud.ps1 dev-down     # stop and keep the data; -Purge deletes the volumes, token and ports
+```
+
+- It is the Compose project `bassia-dev`: its own containers, named volumes and ports, separate from `up` and `serve`,
+  so both can run at once. Every port is published on 127.0.0.1 only. A port that another program holds fails
+  `dev-up` with the switch to pick another, and the ports chosen are remembered in `<state>/dev.json` with the token
+  (generated on the first `dev-up`, or `-Token`).
+- The server runs with `-storage azure` on Azurite (container `bassia`) and keeps its state in the PostgreSQL database
+  `bassia`. Studio points at the server with the same token. Azurite, the server and Studio share one network
+  namespace, so the SAS URLs the server signs (`http://127.0.0.1:<blob port>/...`) reach Azurite from inside the stack
+  and from clients on the host alike.
+- `dev-up` again after a change rebuilds the images and recreates only the containers whose image changed. The
+  monorepo is kept. `dev-up` needs Docker with Compose v2; without a running daemon it fails at once and says so. The
+  `Dev stack` CI job runs `dev-up`, checks Studio's pages and runs `dev-down -Purge`.
+
 #### A lasting server on the emulators, initialized from git repositories
 
 The same script runs a `bassia-server` on Azurite and PostgreSQL that keeps running, and imports git repositories

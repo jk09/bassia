@@ -11,6 +11,8 @@ COPY --from=build /app .
 # Every switch can come from BASSIA_SERVER_* (storage, state, token: see docs/reference.md).
 ENV BASSIA_SERVER_URL=http://0.0.0.0:8080 \
     BASSIA_SERVER_DATA=/data
+# The data folder, writable by the app user (also when a named volume is mounted on it).
+RUN mkdir -p /data && chown app:app /data
 EXPOSE 8080
 USER app
 ENTRYPOINT ["dotnet", "/app/bassia-server.dll"]

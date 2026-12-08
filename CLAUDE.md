@@ -45,6 +45,13 @@ Before each agentic run, create a specification and base all following work on i
 
 Do **not** create a specification for minor tasks that can be resolved quickly and pushed straight to `main` (e.g. typo fixes, small doc or instruction edits, one-line bug fixes, trivial tooling tweaks). Use `n/a` as the spec reference for those.
 
+### Running it locally
+
+To see a change running, start the dev stack with `/bassia-dev` (`pwsh scripts/bassia-local-cloud.ps1 dev-up`). It
+builds `bassia-server` and Bassia Studio from the working tree and runs them in Docker on Azurite and PostgreSQL. Give
+the user the Studio URL it prints (http://127.0.0.1:5280/ by default) as a link. Running it again after a change
+rebuilds the stack and keeps its data.
+
 ### Pull request and auto-merge
 
 Finish each spec-based agentic run with a pull request instead of pushing to `main`:
