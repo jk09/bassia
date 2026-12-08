@@ -1,6 +1,6 @@
 # Per-user tokens for bassia-server
 
-Status: active
+Status: done
 
 ## Outcome
 
@@ -25,27 +25,27 @@ survives on `main`, and this record does not revive its per-component permission
 
 ## Acceptance criteria
 
-- [ ] An admin can issue a token for a user with a role (`reader`, `contributor`, `admin`, `service`), list tokens
+- [x] An admin can issue a token for a user with a role (`reader`, `contributor`, `admin`, `service`), list tokens
       (id, user, role, label, created, last used, expiry, revoked; never the secret) and revoke one. The secret is shown
       once, at issue.
-- [ ] The server stores only a hash of each token; the database and logs never hold a usable secret.
-- [ ] A request with a valid, unexpired, unrevoked token is served as that token's user and role. A revoked or expired
+- [x] The server stores only a hash of each token; the database and logs never hold a usable secret.
+- [x] A request with a valid, unexpired, unrevoked token is served as that token's user and role. A revoked or expired
       token gets the same JSON 401 as an unknown one, without a restart: at once on the node that revoked it, and on
       every other node as soon as it hears the revocation (well within the five seconds a node caches a token).
-- [ ] The existing single token keeps working unchanged (`-token`, `<data>/token`, `-no-auth`); with no per-user tokens
+- [x] The existing single token keeps working unchanged (`-token`, `<data>/token`, `-no-auth`); with no per-user tokens
       issued, behaviour and the CLI contract are exactly as today.
-- [ ] Identity is enforced where the server takes changes: a workspace head advance is refused (403) when a newly
+- [x] Identity is enforced where the server takes changes: a workspace head advance is refused (403) when a newly
       created workspace's `Owner` is not the caller, when the workspace is someone else's (unless an admin), or when
       the operation's `Agent` is neither the caller nor the coding agent of a run in the workspace; a lease (held for a
       workspace) may be taken, renewed or released only for a workspace the caller owns; a landing is recorded under the
       caller or the coding agent of the workspace's run.
-- [ ] Roles: `reader` may only call read endpoints; `contributor` may change only workspaces and leases it owns;
+- [x] Roles: `reader` may only call read endpoints; `contributor` may change only workspaces and leases it owns;
       `admin` may change anyone's and manage tokens; `service` may act on behalf of a named user (see Decisions).
       Every refusal is a JSON 403 naming the missing permission.
-- [ ] Studio and agent jobs keep working: Studio, holding a `service` token, acts as its signed-in person; a job
+- [x] Studio and agent jobs keep working: Studio, holding a `service` token, acts as its signed-in person; a job
       started from Studio runs with a token that acts as the run's user.
-- [ ] `bassia whoami` reports the identity the server sees, and whether the clone's `user.id` matches it.
-- [ ] Docs in `docs/reference.md` (server auth, token management, roles) and tests: issue/list/revoke, hashing,
+- [x] `bassia whoami` reports the identity the server sees, and whether the clone's `user.id` matches it.
+- [x] Docs in `docs/reference.md` (server auth, token management, roles) and tests: issue/list/revoke, hashing,
       revocation without restart, each role's allowed and refused calls, forged `Agent`/`Owner` refused, the shared
       token's behaviour unchanged.
 
@@ -105,12 +105,15 @@ survives on `main`, and this record does not revive its per-component permission
 
 ## Progress
 
-- [ ] Open questions resolved and recorded under Decisions.
-- [ ] Token store, hashing and management (server, CLI, bootstrap).
-- [ ] Principal-based authentication; shared token compatibility.
-- [ ] Enforcement at head advance, leases and land; roles.
-- [ ] Studio and agent jobs on service tokens.
-- [ ] Docs and tests.
+- [x] Open questions resolved and recorded under Decisions.
+- [x] Token store, hashing and management (server API, `bassia token`, `bassia-server token` bootstrap).
+- [x] Principal-based authentication; shared token compatibility.
+- [x] Enforcement at head advance (including name reservations), leases and land; roles.
+- [x] Studio and agent jobs on service tokens.
+- [x] Docs and tests: 418 unit tests and 81 scenarios pass (4 scenarios skip for want of FUSE, the weave driver or
+      the Claude CLI here, as before).
+- Not done here: `deploy/azure` still gives Studio the shared token; switching it to a service token is a deployment
+  change for a follow-up.
 
 ## Validation
 

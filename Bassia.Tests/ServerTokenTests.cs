@@ -274,6 +274,20 @@ public sealed class ServerTokenTests : IAsyncLifetime
 	}
 
 	[PostgresFact]
+	public async Task TheNameOfAnOpenWorkspace_IsItsOwnersToRelease()
+	{
+		using var aliceConnection = Connection((await IssueAsync("alice", "contributor")).Token);
+		var bob = (await IssueAsync("bob", "contributor")).Token;
+		var (alice, _) = Client(aliceConnection);
+		await new WorkspaceService(alice).CreateAsync("taken", "alice");
+		var name = HeadName.WorkspaceName("taken");
+		var reserved = (await alice.Views.GetHeadAsync(name))!.Value;
+
+		Assert.Equal(HttpStatusCode.Forbidden, await StatusAsync(HttpMethod.Post, "heads/delete", bob, new Api.DeleteHeadRequest(name.Value, reserved)));
+		Assert.Equal(reserved, await alice.Views.GetHeadAsync(name));
+	}
+
+	[PostgresFact]
 	public async Task AnAdmin_ChangesAnyonesWorkspace_AsThemselves()
 	{
 		using var aliceConnection = Connection((await IssueAsync("alice", "contributor")).Token);
