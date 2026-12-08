@@ -446,6 +446,37 @@ jobs:
       - name: Smoke-test the images
         run: TAG=test deploy/docker/smoke.sh
 
+  dev-stack:
+    name: Dev stack (compose)
+    # scripts/bassia-local-cloud.ps1 dev-up, behind the /bassia-dev skill: Azurite, PostgreSQL, bassia-server and Bassia
+    # Studio built from this checkout, in containers; Studio must serve its pages over the server.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Start the dev stack
+        shell: pwsh
+        run: ./scripts/bassia-local-cloud.ps1 dev-up -NoBrowser
+
+      - name: Check Studio and the server
+        shell: pwsh
+        run: |
+          ./scripts/bassia-local-cloud.ps1 dev-status
+          $page = Invoke-WebRequest http://127.0.0.1:5280/
+          if ($page.Content -notmatch '<title>Bassia Studio') { throw 'Studio does not serve its overview.' }
+          $null = Invoke-WebRequest http://127.0.0.1:5280/log
+
+      - name: Logs on failure
+        if: failure()
+        shell: pwsh
+        run: ./scripts/bassia-local-cloud.ps1 dev-logs
+
+      - name: Stop and purge
+        if: always()
+        shell: pwsh
+        run: ./scripts/bassia-local-cloud.ps1 dev-down -Purge
+
   release:
     name: Release
     if: github.ref_type == 'tag'

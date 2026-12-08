@@ -31,11 +31,15 @@
 	./scripts/bassia-local-cloud.ps1 server-token          # the token to clone or start Studio with
 	./scripts/bassia-local-cloud.ps1 import -Git https://github.com/acme/api.git,https://github.com/acme/web.git -History -Limit 200
 	./scripts/bassia-local-cloud.ps1 server-status         # also server-stop, server-reset (an empty monorepo again)
+	./scripts/bassia-local-cloud.ps1 dev-up                # the dev stack in containers: Azurite, PostgreSQL, bassia-server and
+	                                                       # Bassia Studio built from this checkout; prints and opens Studio's URL
+	./scripts/bassia-local-cloud.ps1 dev-status            # also dev-token, dev-logs, dev-down [-Purge]
 #>
 [CmdletBinding()]
 param(
 	[Parameter(Mandatory, Position = 0)]
-	[ValidateSet('check', 'up', 'status', 'env', 'test', 'smoke', 'down', 'serve', 'import', 'server-status', 'server-token', 'server-stop', 'server-reset')]
+	[ValidateSet('check', 'up', 'status', 'env', 'test', 'smoke', 'down', 'serve', 'import', 'server-status', 'server-token', 'server-stop', 'server-reset',
+		'dev-up', 'dev-status', 'dev-token', 'dev-logs', 'dev-down')]
 	[string] $Command,
 
 	# up: how to run the services.
@@ -83,7 +87,14 @@ param(
 	[int] $Limit = 1000,
 
 	# import: the clone of the server to import through (default ~/bassia-monorepo); made if it does not exist.
-	[string] $Clone
+	[string] $Clone,
+
+	# dev-up: Bassia Studio's port on 127.0.0.1. The dev stack's other ports come from -Port (default 8180), -BlobPort
+	# (default 10100) and -PostgresPort (default 55433); all of them are remembered for later runs.
+	[int] $StudioPort = 5280,
+
+	# dev-up: do not open Studio in the browser (also skipped when $env:CI is set or no display is available).
+	[switch] $NoBrowser
 )
 
 $ErrorActionPreference = 'Stop'
@@ -881,6 +892,143 @@ function Invoke-ServerReset {
 	Write-Host "Reset: database '$($srv.Database)' and container '$($srv.Container)' hold an empty monorepo again; 'serve' or 'import' starts it."
 }
 
+# ----- the dev stack: Azurite, PostgreSQL, bassia-server and Bassia Studio in containers (deploy/docker/compose.dev.yml) -----
+
+$script:DevFile = Join-Path $script:StateDir 'dev.json'
+$script:ComposeFile = Join-Path $script:RepoRoot 'deploy/docker/compose.dev.yml'
+
+function Read-Dev {
+	if (-not (Test-Path -LiteralPath $script:DevFile)) { return $null }
+	Get-Content -LiteralPath $script:DevFile -Raw | ConvertFrom-Json
+}
+
+function Assert-Compose {
+	if (-not (Test-DockerDaemon)) {
+		throw 'The dev stack runs in Docker, and its daemon does not answer. Start Docker (Docker Desktop on Windows/macOS, the docker service on Linux).'
+	}
+	$null = & docker compose version 2>$null
+	if ($LASTEXITCODE -ne 0) { throw 'The dev stack needs Docker Compose v2 (docker compose).' }
+}
+
+# Runs docker compose on the dev stack, with its token and ports in the environment the compose file reads.
+function Invoke-Compose($dev, [string[]] $arguments) {
+	$vars = [ordered]@{
+		BASSIA_DEV_TOKEN = $dev.Token; BASSIA_DEV_STUDIO_PORT = "$($dev.StudioPort)"; BASSIA_DEV_SERVER_PORT = "$($dev.ServerPort)"
+		BASSIA_DEV_BLOB_PORT = "$($dev.BlobPort)"; BASSIA_DEV_POSTGRES_PORT = "$($dev.PostgresPort)"
+	}
+	$saved = @{}
+	foreach ($name in $vars.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $vars[$name]) }
+	try { & docker compose -f $script:ComposeFile @arguments }
+	finally { foreach ($name in $vars.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) } }
+}
+
+function Get-DevRunning($dev) {
+	@(Invoke-Compose $dev @('ps', '--status', 'running', '--format', '{{.Service}}') 2>$null)
+}
+
+function Test-Http([string] $url) {
+	try { (Invoke-WebRequest -Uri $url -TimeoutSec 3 -SkipHttpErrorCheck).StatusCode -eq 200 } catch { $false }
+}
+
+function Show-DevUrls($dev) {
+	$studio = "http://127.0.0.1:$($dev.StudioPort)/"
+	Write-Host ''
+	Write-Host "Bassia Studio:  $studio"
+	Write-Host "Server API:     http://127.0.0.1:$($dev.ServerPort)   (token: $($dev.Token))"
+	Write-Host "Clone it:       bassia clone -from http://127.0.0.1:$($dev.ServerPort) -path <folder> -token $($dev.Token)"
+	Write-Host "Azurite:        http://127.0.0.1:$($dev.BlobPort)/devstoreaccount1   PostgreSQL: 127.0.0.1:$($dev.PostgresPort) (postgres/postgres, database bassia)"
+	$studio
+}
+
+function Open-Browser([string] $url) {
+	if ($NoBrowser -or $env:CI) { return }
+	try {
+		if ($script:OnWindows) { Start-Process $url }
+		elseif ($IsMacOS) { & open $url }
+		elseif (($env:DISPLAY -or $env:WAYLAND_DISPLAY) -and (Find-Command xdg-open)) { & xdg-open $url *> $null }
+	}
+	catch { Write-Host "Could not open a browser: $($_.Exception.Message)" }
+}
+
+function Invoke-DevUp {
+	Assert-Compose
+	$dev = Read-Dev
+	$token = if ($Token) { $Token } elseif ($dev) { $dev.Token } else { -join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) }) }
+	$pick = { param([string] $name, [int] $value, [int] $default, $saved)
+		if ($script:Bound.ContainsKey($name)) { $value } elseif ($saved) { $saved } else { $default } }
+	$dev = [pscustomobject][ordered]@{
+		Token = $token
+		StudioPort = & $pick 'StudioPort' $StudioPort 5280 ($dev ? $dev.StudioPort : $null)
+		ServerPort = & $pick 'Port' $Port 8180 ($dev ? $dev.ServerPort : $null)
+		BlobPort = & $pick 'BlobPort' $BlobPort 10100 ($dev ? $dev.BlobPort : $null)
+		PostgresPort = & $pick 'PostgresPort' $PostgresPort 55433 ($dev ? $dev.PostgresPort : $null)
+	}
+
+	# A port held by something other than this stack fails here, naming the switch, rather than in docker.
+	$running = Get-DevRunning $dev
+	foreach ($port in @(
+			@{ Port = $dev.StudioPort; Switch = 'StudioPort'; Service = 'azurite' }, @{ Port = $dev.ServerPort; Switch = 'Port'; Service = 'azurite' }
+			@{ Port = $dev.BlobPort; Switch = 'BlobPort'; Service = 'azurite' }, @{ Port = $dev.PostgresPort; Switch = 'PostgresPort'; Service = 'postgres' })) {
+		if (($running -notcontains $port.Service) -and (Test-Port $port.Port)) {
+			throw "Port $($port.Port) is taken by another program. Pick another with -$($port.Switch) <port>."
+		}
+	}
+
+	$null = New-Item -ItemType Directory -Force -Path $script:StateDir
+	$dev | ConvertTo-Json | Set-Content -LiteralPath $script:DevFile -Encoding utf8
+
+	Write-Host ($NoBuild ? 'Starting the dev stack.' : 'Building bassia-server and Bassia Studio from this checkout, and starting the dev stack.')
+	$arguments = @('up', '-d', '--wait', '--wait-timeout', '180', '--remove-orphans')
+	if (-not $NoBuild) { $arguments += '--build' }
+	Invoke-Compose $dev $arguments | Out-Host
+	if ($LASTEXITCODE -ne 0) { Invoke-Compose $dev @('logs', '--tail', '40', 'server', 'studio') | Out-Host; throw 'docker compose could not start the dev stack.' }
+
+	try {
+		Wait-Until { Test-Http "http://127.0.0.1:$($dev.ServerPort)/healthz" } 'bassia-server' 120
+		Wait-Until { Test-Http "http://127.0.0.1:$($dev.StudioPort)/healthz" } 'Bassia Studio' 120
+	}
+	catch {
+		Invoke-Compose $dev @('logs', '--tail', '40', 'server', 'studio') | Out-Host
+		throw
+	}
+
+	Write-Host 'Up: Azurite, PostgreSQL, bassia-server and Bassia Studio (dev-status, dev-logs, dev-down [-Purge]).'
+	$url = Show-DevUrls $dev
+	Open-Browser $url
+}
+
+function Invoke-DevStatus {
+	$dev = Read-Dev
+	if (-not $dev) { Write-Host 'The dev stack is not set up. Run: ./scripts/bassia-local-cloud.ps1 dev-up'; exit 1 }
+	Assert-Compose
+	$running = Get-DevRunning $dev
+	$server = Test-Http "http://127.0.0.1:$($dev.ServerPort)/healthz"
+	$studio = Test-Http "http://127.0.0.1:$($dev.StudioPort)/healthz"
+	Write-Host "azurite    $(($running -contains 'azurite') ? 'up' : 'down') on 127.0.0.1:$($dev.BlobPort)"
+	Write-Host "postgres   $(($running -contains 'postgres') ? 'up' : 'down') on 127.0.0.1:$($dev.PostgresPort)"
+	Write-Host "server     $($server ? 'up' : 'down') on http://127.0.0.1:$($dev.ServerPort)"
+	Write-Host "studio     $($studio ? 'up' : 'down') on http://127.0.0.1:$($dev.StudioPort)/"
+	if (-not (($running -contains 'azurite') -and ($running -contains 'postgres') -and $server -and $studio)) { exit 1 }
+	$null = Show-DevUrls $dev
+}
+
+function Invoke-DevDown {
+	$dev = Read-Dev
+	if (-not $dev) { Write-Host 'The dev stack is not set up.'; return }
+	Assert-Compose
+	if ($Purge) {
+		Invoke-Compose $dev @('down', '--volumes', '--remove-orphans') | Out-Host
+		Remove-Item -LiteralPath $script:DevFile -Force -ErrorAction SilentlyContinue
+		Write-Host 'Down: the dev stack and its data (volumes, token, ports) are deleted.'
+	}
+	else {
+		Invoke-Compose $dev @('down', '--remove-orphans') | Out-Host
+		Write-Host 'Down: the dev stack is stopped; its data is kept in volumes for the next dev-up (dev-down -Purge deletes it).'
+	}
+}
+
+$script:Bound = $PSBoundParameters
+
 switch ($Command) {
 	'check' { Invoke-Check }
 	'up' { Invoke-Up }
@@ -900,4 +1048,9 @@ switch ($Command) {
 	}
 	'server-stop' { $srv = Read-Server; if ($srv) { Stop-Server $srv } else { Write-Host 'No server set up.' } }
 	'server-reset' { Invoke-ServerReset }
+	'dev-up' { Invoke-DevUp }
+	'dev-status' { Invoke-DevStatus }
+	'dev-token' { $dev = Read-Dev; if (-not $dev) { throw 'The dev stack is not set up. Run: ./scripts/bassia-local-cloud.ps1 dev-up' }; $dev.Token }
+	'dev-logs' { $dev = Read-Dev; if (-not $dev) { throw 'The dev stack is not set up.' }; Assert-Compose; Invoke-Compose $dev @('logs', '--tail', '200') }
+	'dev-down' { Invoke-DevDown }
 }
