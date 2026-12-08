@@ -111,6 +111,34 @@ public static class Api
 
 	public sealed record ErrorReply(string Error);
 
+	/// <summary>A request made by a service token for someone else: their user name (bassia-43d1ca96).</summary>
+	public const string ActAsHeader = "X-Bassia-Act-As";
+
+	/// <summary>The role of the person a service token acts for: reader, contributor (the default) or admin.</summary>
+	public const string ActAsRoleHeader = "X-Bassia-Act-As-Role";
+
+	/// <summary>
+	/// Who the server takes the caller for. <c>Shared</c>: the server's shared token (or <c>-no-auth</c>), whose identity
+	/// is the client's own <c>user.id</c>, as before per-user tokens. <c>Via</c>: the service acting for <c>User</c>.
+	/// </summary>
+	public sealed record WhoAmIReply(string User, string Role, bool Shared, string? TokenId = null, string? Via = null);
+
+	public sealed record TokenIssueRequest(string User, string Role, string? Label = null, double? ExpiresDays = null);
+
+	public sealed record TokenReply(string Id, string User, string Role, string? Label, DateTimeOffset Created, DateTimeOffset? Expires,
+		DateTimeOffset? LastUsed, DateTimeOffset? Revoked, string? IssuedBy)
+	{
+		public static TokenReply From(TokenInfo info) =>
+			new(info.Id, info.User, ServerTokens.Name(info.Role), info.Label, info.Created, info.Expires, info.LastUsed, info.Revoked, info.IssuedBy);
+	}
+
+	/// <summary>A token just issued: the secret, shown this once.</summary>
+	public sealed record TokenIssuedReply(string Token, TokenReply Info);
+
+	public sealed record TokenRevokeRequest(string Id);
+
+	public sealed record TokenRevokeReply(bool Revoked);
+
 	/// <summary>
 	/// On a batched fetch's reply: how many of the ids asked for the server did not look at, because the reply had
 	/// reached its size budget. They come last in the request; the client asks for them again.

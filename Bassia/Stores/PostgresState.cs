@@ -8,7 +8,7 @@ using Npgsql;
 using NpgsqlTypes;
 
 /// <summary>The server's mutable state: heads, mainline's path index and leases, in one store.</summary>
-public interface IServerState : IViewStore, IPathIndex, ILeaseStore, IWorkspaceIndex, IObjectCatalog, IServerEvents;
+public interface IServerState : IViewStore, IPathIndex, ILeaseStore, IWorkspaceIndex, IObjectCatalog, IServerEvents, ITokenStore;
 
 /// <summary>
 /// What the nodes of one server tell one another through their shared database: events (hints - whoever hears one can
@@ -21,6 +21,9 @@ public interface IServerEvents
 
 	/// <summary>The channel that says a lease was released.</summary>
 	const string Leases = "leases";
+
+	/// <summary>The channel that says a per-user token was revoked (its id): nodes drop it from their caches.</summary>
+	const string Tokens = "tokens";
 
 	/// <summary>Sends <paramref name="payload"/> to every node listening on <paramref name="channel"/>, this one included.</summary>
 	Task NotifyAsync(string channel, string payload, CancellationToken ct = default);
@@ -45,7 +48,7 @@ public interface IServerEvents
 /// lock with fencing tokens from a sequence. Every write is a compare-and-swap or idempotent, so any number of server
 /// nodes can share one database.
 /// </summary>
-public sealed class PostgresState : IServerState, IAsyncDisposable
+public sealed partial class PostgresState : IServerState, IAsyncDisposable
 {
 	/// <summary>The advisory lock that serializes lease grants (any constant unique to Bassia).</summary>
 	private const long LeaseLock = 0x6261737369614c4c; // "bassiaLL"
@@ -90,6 +93,11 @@ public sealed class PostgresState : IServerState, IAsyncDisposable
 		// The object catalog (bassia-2e6c8766): which blobs the store holds; derived from the bucket, filled as objects pass. Adds only.
 		new SchemaMigration(4, "object catalog: the blobs the store holds", """
 			CREATE TABLE bassia_objects (id bytea PRIMARY KEY, size bigint NOT NULL, state smallint NOT NULL, touched timestamptz NOT NULL);
+			"""),
+		// Per-user tokens (bassia-43d1ca96): the hash of each secret, never the secret. Adds only.
+		new SchemaMigration(5, "per-user tokens: their user, role, expiry and the hash of their secret", """
+			CREATE TABLE bassia_tokens (id text PRIMARY KEY, hash bytea NOT NULL, "user" text NOT NULL, role text NOT NULL, label text,
+				created timestamptz NOT NULL, expires timestamptz, last_used timestamptz, revoked timestamptz, issued_by text);
 			"""),
 	]);
 
@@ -1095,7 +1103,7 @@ public sealed class PostgresState : IServerState, IAsyncDisposable
 		return listening.Task.WaitAsync(ct);
 	}
 
-	/// <summary>One connection that listens on both channels for as long as the store lives, and comes back when it drops.</summary>
+	/// <summary>One connection that listens on every channel for as long as the store lives, and comes back when it drops.</summary>
 	private async Task ListenAsync()
 	{
 		var ct = listenStop.Token;
@@ -1105,7 +1113,7 @@ public sealed class PostgresState : IServerState, IAsyncDisposable
 			try
 			{
 				var names = new Dictionary<string, string>();
-				foreach (var channel in new[] { IServerEvents.Events, IServerEvents.Leases })
+				foreach (var channel in new[] { IServerEvents.Events, IServerEvents.Leases, IServerEvents.Tokens })
 				{
 					names[Scoped(await SchemaAsync(ct), channel)] = channel;
 				}

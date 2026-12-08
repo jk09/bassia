@@ -22,7 +22,7 @@ internal sealed class MonorepoConfig(string file)
 		new("agent.snapshot_quiet", "2", "While an agent runs, snapshot its workspace once its files have been quiet this many seconds, so the server reconciles the workspace with mainline before it lands; 0 turns it off."),
 		new("postgres.connection", "", "The local PostgreSQL a monorepo or clone keeps its state and trees in (an Npgsql connection string; each monorepo gets a schema of its own). Set by 'bassia init -postgres' / 'bassia clone -postgres'.", "BASSIA_POSTGRES"),
 		new("server.url", "", "The bassia-server a clone talks to (set by 'bassia clone')."),
-		new("server.token", "", "The server's shared token, when it requires one.", "BASSIA_SERVER_TOKEN"),
+		new("server.token", "", "Your token for the server: a per-user one, or the server's shared token.", "BASSIA_SERVER_TOKEN"),
 		new("merge.semantic_driver", "weave-driver", "The language-aware merge driver for the semantic conflict policy (git merge-driver style: %O %A %B); 'off' disables it."),
 		new("land.validate", "", "A shell command that must pass on a machine-merged tree (semantic policy) before it lands; without one, semantic conflicts need a replay."),
 		new("workspace.clone", "auto", "auto: on Windows, block-clone workspace files from .bassia/clones when the monorepo folder and the workspace are on a Dev Drive (or another block-cloning ReFS volume); off: always write them."),

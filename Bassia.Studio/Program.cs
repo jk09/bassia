@@ -20,6 +20,8 @@ internal static class Program
 		                [-aca-job <resource id>] [-aca-image <image>] [-aca-secrets NAME=secret,...]
 		                [-auth none|entra -entra-tenant <t> -entra-client-id <id> -entra-client-secret <s>]
 		Switches may also come from BASSIA_STUDIO_<NAME> environment variables (BASSIA_STUDIO_SERVER, BASSIA_STUDIO_TOKEN, ...).
+		-token: a service token (bassia token issue -user studio -role service) makes the server record each change as the
+		person acting in Studio and gives each run a token of its user's own; the server's shared token works as before.
 		-exit-button true adds an Exit button to the toolbar for admins (development aid; stops Studio like Ctrl+C).
 		""";
 

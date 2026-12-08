@@ -34,7 +34,6 @@ internal static class CommandTable
 		["tutorial"] = "Run 'bassia help' for the concepts and the usual workflow.",
 		["skill"] = "Skills lived in the old meta-repo; keep them in the tree and read them in a workspace.",
 		["user"] = "Who acts comes from BASSIA_USER or 'bassia config set -key user.id -value <id>'.",
-		["whoami"] = "Run 'bassia config get -key user.id' (or BASSIA_USER).",
 		["ui"] = "The web UI is Bassia Studio: 'bassia-studio -server <url> -token <t>' over a bassia-server.",
 		["web"] = "'bassia web' was removed: the web UI is Bassia Studio ('bassia-studio -server <url> -token <t>' over a bassia-server).",
 		["prompt"] = "bassia has no LLM of its own: drive it from your agent, which learns it from 'bassia help -all'."
@@ -66,12 +65,14 @@ internal static class CommandTable
 			["bassia init -path R:\\acme", "bassia init"], MonorepoCommands.InitAsync, Positional: "path"),
 		Cmd("clone", "Make this machine a client of a bassia-server's monorepo. Nothing is downloaded until something reads it.",
 			[Value("from", "url", "The server's URL.", Required: true), Value("path", "dir", "The folder (new or empty). Default: named after the server."),
-				Value("token", "token", "The server's shared token, when it requires one (else BASSIA_SERVER_TOKEN)."),
+				Value("token", "token", "Your token for the server - a per-user one, or the server's shared token (else BASSIA_SERVER_TOKEN). With a per-user token, user.id is set to its user."),
 				Value("postgres", "connection", "The local PostgreSQL connection string (else BASSIA_POSTGRES): the clone keeps the trees its work touches there; without one it keeps them in memory for each command.")],
 			["bassia clone -from http://bassia.example.com:8080 -path acme"], MonorepoCommands.CloneAsync, Positional: "from"),
 		Cmd("status", "Whether the current folder is in a monorepo: mainline's seq, the open workspaces, live runs and what needs a replay.",
 			[], ["bassia status", "bassia -C R:\\acme status -human"], MonorepoCommands.StatusAsync),
 		Cmd("version", "The version of bassia.", [], ["bassia version"], MonorepoCommands.VersionAsync),
+		Cmd("whoami", "Who you act as: in a clone, the user and role the server takes your token for, and whether this clone's user.id matches.",
+			[], ["bassia whoami"], TokenCommands.WhoAmIAsync),
 		Cmd("help", "Explain bassia: the concepts, the workflow, every command; or one command in full.",
 			[Value("command", "command", "A command (and subcommand) to explain."), Flag("all", "Every command in full, in one result.")],
 			["bassia help", "bassia help -all", "bassia help workspace land"], Help.RunAsync, Positional: "command", Words: true),
@@ -213,6 +214,23 @@ internal static class CommandTable
 				Value("ttl", "seconds", "New lifetime (default lease.ttl).")], ["bassia lease renew -id 5f... -token 12"], LeaseCommands.RenewAsync),
 			Cmd("release", "Give a lease up.", [Value("id", "lease-id", "The lease.", Required: true), Value("token", "n", "Its fencing token.", Required: true)],
 				["bassia lease release -id 5f... -token 12"], LeaseCommands.ReleaseAsync),
+		]),
+
+		Group("token", "Per-user tokens of the server this clone uses: each person or client gets its own, with a role (admins manage them).",
+		[
+			Cmd("list", "Every token: id, user, role, live/expired/revoked, expiry, last use. Never the secrets. Needs the admin role.", [],
+				["bassia token list"], TokenCommands.ListAsync),
+			Cmd("issue", "Issue a token for a user with a role; the token is shown only in this result. Needs the admin role.",
+				[Value("user", "name", "Whom it is for: recorded as the owner and agent of what they change.", Required: true),
+					Value("role", "reader|contributor|admin|service", "Readers only read; contributors change their own workspaces and leases; admins anyone's, and manage tokens; a service (Studio) acts for its signed-in people.", Required: true),
+					Value("label", "text", "A note, e.g. which machine or client it is for."),
+					Value("expires-days", "n", "Days until it expires (default 90; 0: never).")],
+				["bassia token issue -user alice -role contributor -label laptop", "bassia token issue -user studio -role service -expires-days 0"],
+				TokenCommands.IssueAsync,
+				Details: "The server keeps only a hash of each token. Holders pass it as 'bassia clone -token <t>' (or server.token, BASSIA_SERVER_TOKEN); " +
+					"the first admin's comes from 'bassia-server token issue' on the server's database."),
+			Cmd("revoke", "Revoke a token: its next call is refused. Needs the admin role.", [Value("id", "token-id", "The token's id (from 'bassia token list').", Required: true)],
+				["bassia token revoke -id 3f9a0c12b4de"], TokenCommands.RevokeAsync, Positional: "id"),
 		]),
 
 		// ----- agentic runs -----

@@ -25,6 +25,8 @@ public sealed class MonorepoClient(StudioOptions options) : IDisposable
 	private Repository? repo;
 	private ILanding? landing;
 	private IConflictOverviewSource? overview;
+	private ChunkParameters chunks;
+	private readonly System.Collections.Concurrent.ConcurrentDictionary<StudioUser, (ServerConnection Server, Repository Repo, ILanding Landing)> people = new();
 
 	public string Server => options.Server;
 
@@ -33,6 +35,15 @@ public sealed class MonorepoClient(StudioOptions options) : IDisposable
 	public Repository Repo => repo ?? throw new InvalidOperationException("Open the monorepo first.");
 
 	public ILanding Landing => landing ?? throw new InvalidOperationException("Open the monorepo first.");
+
+	/// <summary>
+	/// Who the server takes Studio for (bassia-43d1ca96): with a service token, Studio acts for each signed-in person and
+	/// mints a token for each run; with the shared token (or a server older than per-user tokens: null), as before.
+	/// </summary>
+	public Api.WhoAmIReply? Identity { get; private set; }
+
+	/// <summary>Whether Studio holds a service token, so that its changes are made as the person acting.</summary>
+	public bool ActsForPeople => Identity is { Shared: false, Role: "service", Via: null };
 
 	/// <summary>The server's live conflict overview (bassia-f162a7fd).</summary>
 	public IConflictOverviewSource Overview => overview ?? throw new InvalidOperationException("Open the monorepo first.");
@@ -54,7 +65,8 @@ public sealed class MonorepoClient(StudioOptions options) : IDisposable
 				try
 				{
 					var info = await server.GetAsync<Api.Info>("info", ct);
-					var chunks = new ChunkParameters(info.ChunkMin, info.ChunkAverage, info.ChunkMax);
+					chunks = new ChunkParameters(info.ChunkMin, info.ChunkAverage, info.ChunkMax);
+					Identity = await WhoAmIAsync(server, ct);
 					Directory.CreateDirectory(options.Cache);
 					var objects = new CachingObjectStore(new DiskObjectStore(options.Cache), new RemoteObjectStore(server));
 					landing = new RemoteLanding(server);
@@ -76,6 +88,62 @@ public sealed class MonorepoClient(StudioOptions options) : IDisposable
 		{
 			gate.Release();
 		}
+	}
+
+	private static async Task<Api.WhoAmIReply?> WhoAmIAsync(ServerConnection server, CancellationToken ct)
+	{
+		try
+		{
+			return await server.GetAsync<Api.WhoAmIReply>("whoami", ct);
+		}
+		catch (VersionException)
+		{
+			return null; // a server from before per-user tokens
+		}
+	}
+
+	/// <summary>
+	/// The monorepo as <paramref name="user"/> changes it: with a service token, over a connection that acts for them (their
+	/// name and role, which the server enforces too); otherwise Studio's own. Objects are cached in the one cache folder.
+	/// </summary>
+	public async Task<(Repository Repo, ILanding Landing)> ForAsync(StudioUser user, CancellationToken ct = default)
+	{
+		var repository = await OpenAsync(ct);
+		if (!ActsForPeople)
+		{
+			return (repository, Landing);
+		}
+
+		var person = people.GetOrAdd(user, _ =>
+		{
+			var server = new ServerConnection(options.Server, options.Token, headers: new Dictionary<string, string>
+			{
+				[Api.ActAsHeader] = user.Name,
+				[Api.ActAsRoleHeader] = user.Role.ToString().ToLowerInvariant()
+			});
+			var objects = new CachingObjectStore(new DiskObjectStore(options.Cache), new RemoteObjectStore(server));
+			var repo = new Repository(objects, new RemoteViewStore(server), new RemotePathIndex(server), new RemoteLeaseStore(server), chunks,
+				workspaces: new RemoteWorkspaceIndex(server));
+			return (server, repo, new RemoteLanding(server));
+		});
+		return (person.Repo, person.Landing);
+	}
+
+	/// <summary>A token for a run of <paramref name="user"/>'s, valid for a day (Studio revokes it when the run ends); null without a service token.</summary>
+	public async Task<Api.TokenIssuedReply?> IssueRunTokenAsync(StudioUser user, string runId, CancellationToken ct = default)
+	{
+		await OpenAsync(ct);
+		return ActsForPeople
+			? await connection!.PostAsync<Api.TokenIssuedReply>("tokens/issue",
+				new Api.TokenIssueRequest(user.Name, user.Role.ToString().ToLowerInvariant(), $"studio run {runId}", 1), ct)
+			: null;
+	}
+
+	/// <summary>Revokes a token Studio issued for a run.</summary>
+	public async Task RevokeTokenAsync(string id, CancellationToken ct = default)
+	{
+		await OpenAsync(ct);
+		await connection!.PostAsync<Api.TokenRevokeReply>("tokens/revoke", new Api.TokenRevokeRequest(id), ct);
 	}
 
 	/// <summary>The tree of a workspace's working commit, of mainline at a seq, or of mainline now.</summary>
@@ -162,6 +230,11 @@ public sealed class MonorepoClient(StudioOptions options) : IDisposable
 	public void Dispose()
 	{
 		connection?.Dispose();
+		foreach (var person in people.Values)
+		{
+			person.Server.Dispose();
+		}
+
 		gate.Dispose();
 	}
 }

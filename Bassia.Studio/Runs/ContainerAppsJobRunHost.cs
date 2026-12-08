@@ -45,7 +45,9 @@ public sealed class ContainerAppsJobRunHost(ContainerAppsJobOptions options, Tok
 			container.Env.Add(new ContainerAppEnvironmentVariable { Name = name, Value = value });
 		}
 
-		foreach (var (name, secret) in (options.SecretEnvironment ?? new Dictionary<string, string>()).OrderBy(item => item.Key, StringComparer.Ordinal))
+		// A variable the run sets itself (a run's own server token, bassia-43d1ca96) takes the place of the job's secret.
+		foreach (var (name, secret) in (options.SecretEnvironment ?? new Dictionary<string, string>())
+			.Where(item => !launch.Environment.ContainsKey(item.Key)).OrderBy(item => item.Key, StringComparer.Ordinal))
 		{
 			container.Env.Add(new ContainerAppEnvironmentVariable { Name = name, SecretRef = secret });
 		}

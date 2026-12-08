@@ -211,9 +211,11 @@ internal sealed class Monorepo : IDisposable
 	public static async Task<Monorepo> CloneAsync(string url, string path, string? token, string? postgres = null, CancellationToken ct = default)
 	{
 		var root = Path.GetFullPath(path);
+		Api.WhoAmIReply? who;
 		using (var probe = new ServerConnection(url, token ?? Environment.GetEnvironmentVariable("BASSIA_SERVER_TOKEN")))
 		{
 			var info = await probe.GetAsync<Api.Info>("info", ct);
+			who = await WhoAmIAsync(probe, ct);
 			Prepare(root);
 			WriteSettings(root, new TomlTable
 			{
@@ -228,6 +230,12 @@ internal sealed class Monorepo : IDisposable
 
 		var config = new MonorepoConfig(Path.Combine(root, DirName, MonorepoConfig.FileName));
 		config.Set("server.url", url.TrimEnd('/'));
+		if (who is { Shared: false })
+		{
+			// A per-user token names its user: the server refuses changes recorded under any other (bassia-43d1ca96).
+			config.Set("user.id", who.User);
+		}
+
 		if (token is not null)
 		{
 			config.Set("server.token", token);
@@ -239,6 +247,19 @@ internal sealed class Monorepo : IDisposable
 		}
 
 		return Open(root);
+	}
+
+	/// <summary>Who the server takes a token for; null from a server older than per-user tokens.</summary>
+	private static async Task<Api.WhoAmIReply?> WhoAmIAsync(ServerConnection server, CancellationToken ct)
+	{
+		try
+		{
+			return await server.GetAsync<Api.WhoAmIReply>("whoami", ct);
+		}
+		catch (VersionException)
+		{
+			return null;
+		}
 	}
 
 	private static void Prepare(string root)
