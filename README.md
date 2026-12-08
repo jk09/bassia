@@ -98,6 +98,21 @@ Each step has a Claude Code skill that does the same.
 7. **Stop**: `pwsh scripts/bassia-local-cloud.ps1 down` stops the server and the containers and keeps their data.
    `server-reset` empties the monorepo, and `down -Purge` deletes everything.
 
+### The dev stack: everything in containers, Studio one click away
+
+To see this checkout's changes in Bassia Studio, one command builds `bassia-server` and Studio from the checkout and runs
+them in Docker next to Azurite and PostgreSQL. It waits until all of them are healthy, then prints the Studio URL and
+opens it (`/bassia-dev` in Claude Code):
+
+```powershell
+pwsh scripts/bassia-local-cloud.ps1 dev-up      # Studio at http://127.0.0.1:5280/, the server API at http://127.0.0.1:8180
+pwsh scripts/bassia-local-cloud.ps1 dev-up      # after a change: rebuilds, recreates only what changed, keeps the data
+pwsh scripts/bassia-local-cloud.ps1 dev-down    # stop (-Purge also deletes the data); dev-status, dev-token, dev-logs
+```
+
+It also prints the `bassia clone` line, with its token, to connect clients to it. This stack is separate from the
+workflow above, so both can run at once.
+
 ## Workspaces instead of branches
 
 ```sh
