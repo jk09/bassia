@@ -31,6 +31,17 @@ public static class Format
 	public static string DepotLink(string path, long? seq = null) =>
 		"/depot?path=" + Q(path) + (seq is { } at ? "&seq=" + at.ToString(CultureInfo.InvariantCulture) : "");
 
+	/// <summary>
+	/// How a workspace's context-spec treats a path: <c>writable</c>, <c>read-only</c> (a <c>~</c> rule) or <c>outside</c>.
+	/// A folder is judged by a file directly in it; one whose own files are outside but that holds paths in context
+	/// deeper down is <c>partial</c>.
+	/// </summary>
+	public static string Access(Bassia.Core.Workspaces.ContextSpec spec, string path, bool folder)
+	{
+		var probe = folder ? path + "/\u2026" : path;
+		return spec.IsWritable(probe) ? "writable" : spec.Contains(probe) ? "read-only" : folder && spec.MayContainUnder(path) ? "partial" : "outside";
+	}
+
 	/// <summary>The parent folder of a path ("" for the root).</summary>
 	public static string Parent(string path) => path.LastIndexOf('/') is var slash and > 0 ? path[..slash] : "";
 }

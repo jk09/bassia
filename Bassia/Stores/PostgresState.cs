@@ -99,6 +99,11 @@ public sealed partial class PostgresState : IServerState, IAsyncDisposable
 			CREATE TABLE bassia_tokens (id text PRIMARY KEY, hash bytea NOT NULL, "user" text NOT NULL, role text NOT NULL, label text,
 				created timestamptz NOT NULL, expires timestamptz, last_used timestamptz, revoked timestamptz, issued_by text);
 			"""),
+		// Subtree lines (bassia-f4e993e8): the registry tells lines apart from other workspaces. Adds only; existing rows are no lines.
+		new SchemaMigration(6, "workspace registry: the kind of workspace (line)", """
+			ALTER TABLE bassia_workspaces ADD COLUMN kind text;
+			CREATE INDEX bassia_workspaces_lines ON bassia_workspaces (created, id) WHERE open AND kind = 'line';
+			"""),
 	]);
 
 	/// <param name="schema">Migrate the schema to this build's version (the default), or only check that it is usable (<c>bassia-server -migrate verify</c>).</param>
@@ -630,12 +635,12 @@ public sealed partial class PostgresState : IServerState, IAsyncDisposable
 
 	// ----- workspace registry -----
 
-	private const string WorkspaceColumns = "id, name, status, owner, parent, base_seq, created, closed, head, base, working, candidate";
+	private const string WorkspaceColumns = "id, name, status, owner, parent, base_seq, created, closed, head, base, working, candidate, kind";
 
 	private static WorkspaceSummary ReadWorkspace(DbDataReader reader) => new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
 		reader.IsDBNull(4) ? null : reader.GetString(4), reader.GetInt64(5), reader.GetFieldValue<DateTimeOffset>(6),
 		reader.IsDBNull(7) ? null : reader.GetFieldValue<DateTimeOffset>(7), ObjectId.Parse(reader.GetString(8)), ObjectId.Parse(reader.GetString(9)),
-		ObjectId.Parse(reader.GetString(10)), reader.IsDBNull(11) ? null : ObjectId.Parse(reader.GetString(11)));
+		ObjectId.Parse(reader.GetString(10)), reader.IsDBNull(11) ? null : ObjectId.Parse(reader.GetString(11)), reader.IsDBNull(12) ? null : reader.GetString(12));
 
 	private static async Task<IReadOnlyList<WorkspaceSummary>> WorkspacesAsync(NpgsqlCommand command, CancellationToken ct)
 	{
@@ -662,14 +667,15 @@ public sealed partial class PostgresState : IServerState, IAsyncDisposable
 
 	private static Task<int> UpsertWorkspaceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, WorkspaceSummary summary, CancellationToken ct) =>
 		ExecuteAsync(connection, """
-			INSERT INTO bassia_workspaces (id, name, status, open, owner, parent, base_seq, created, closed, head, base, working)
-			VALUES (@id, @name, @status, @open, @owner, @parent, @base_seq, @created, @closed, @head, @base, @working)
+			INSERT INTO bassia_workspaces (id, name, status, open, owner, parent, base_seq, created, closed, head, base, working, kind)
+			VALUES (@id, @name, @status, @open, @owner, @parent, @base_seq, @created, @closed, @head, @base, @working, @kind)
 			ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, status = EXCLUDED.status, open = EXCLUDED.open, owner = EXCLUDED.owner, parent = EXCLUDED.parent,
-				base_seq = EXCLUDED.base_seq, created = EXCLUDED.created, closed = EXCLUDED.closed, head = EXCLUDED.head, base = EXCLUDED.base, working = EXCLUDED.working
+				base_seq = EXCLUDED.base_seq, created = EXCLUDED.created, closed = EXCLUDED.closed, head = EXCLUDED.head, base = EXCLUDED.base, working = EXCLUDED.working,
+				kind = EXCLUDED.kind
 			""", transaction, ct,
 			("id", summary.Id), ("name", summary.Name), ("status", summary.Status), ("open", summary.IsOpen), ("owner", summary.Owner), ("parent", summary.Parent),
 			("base_seq", summary.BaseSeq), ("created", summary.Created.ToUniversalTime()), ("closed", summary.Closed?.ToUniversalTime()), ("head", summary.Head.Hex),
-			("base", summary.Base.Hex), ("working", summary.Working.Hex));
+			("base", summary.Base.Hex), ("working", summary.Working.Hex), ("kind", summary.Kind));
 
 	/// <summary>Sets a workspace's candidate columns and replaces its touched paths (none for a workspace that is not open).</summary>
 	private static async Task SetCandidateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string workspace, CandidateSummary? candidate, CancellationToken ct)

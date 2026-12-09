@@ -385,39 +385,95 @@ internal sealed class GitExporter(Monorepo monorepo)
 			Write("\n");
 		}
 
+		async Task WriteCommitAsync(Commit commit, string trailers, IEnumerable<(string Path, Leaf? Leaf)> changes, bool from)
+		{
+			var time = commit.Time.ToUnixTimeSeconds();
+			var agent = commit.Author.Agent;
+			Write($"commit refs/heads/{branch}\n");
+			Write($"author {Sanitize(agent)} <{Sanitize(agent).Replace(' ', '.')}@agents.bassia.invalid> {time} +0000\n");
+			Write($"committer bassia <bassia@bassia.invalid> {time} +0000\n");
+			var message = $"{(commit.Intent.Trim().Length == 0 ? "(no intent)" : commit.Intent.Trim())}\n\n{trailers}";
+			Data(Encoding.UTF8.GetBytes(message));
+			if (from)
+			{
+				Write($"from refs/heads/{branch}^0\n");
+			}
+
+			foreach (var (path, leaf) in changes)
+			{
+				if (leaf is null)
+				{
+					Write($"D {QuotePath(path)}\n");
+					continue;
+				}
+
+				var mode = leaf.Kind == EntryKind.Symlink ? "120000" : leaf.Executable ? "100755" : "100644";
+				Write($"M {mode} inline {QuotePath(path)}\n");
+				Data(await monorepo.Repo.Objects.ReadContentAsync(leaf, ct));
+			}
+
+			Write("\n");
+		}
+
 		var previous = state.Tree;
 		var first = true;
 		var count = 0;
 		while (states.TryPop(out var next))
 		{
 			var commit = next.Commit;
-			var time = commit.Time.ToUnixTimeSeconds();
-			var agent = commit.Author.Agent;
-			Write($"commit refs/heads/{branch}\n");
-			Write($"author {Sanitize(agent)} <{Sanitize(agent).Replace(' ', '.')}@agents.bassia.invalid> {time} +0000\n");
-			Write($"committer bassia <bassia@bassia.invalid> {time} +0000\n");
-			var message = $"{(commit.Intent.Trim().Length == 0 ? "(no intent)" : commit.Intent.Trim())}\n\nChange-Id: {commit.ChangeId.Hex}\nBassia-Seq: {next.Seq}\n";
-			Data(Encoding.UTF8.GetBytes(message));
-			if (first && exported > 0)
+			var landed = previous;
+			if (commit.Parents.Count > 1)
 			{
-				Write($"from refs/heads/{branch}^0\n");
-			}
-
-			first = false;
-			foreach (var change in await monorepo.Repo.Trees.DiffAsync(previous, next.Tree, "", ct))
-			{
-				if (change.New is null)
+				// A line delivery: one git commit per landing into the line, then the delivery commit, which brings the
+				// tree to mainline's (base drift, merges) and carries the seq.
+				var line = LineName.Match(commit.Intent) is { Success: true } m ? m.Groups[1].Value : null;
+				var overlay = new Dictionary<string, Leaf?>(StringComparer.Ordinal);
+				foreach (var id in commit.Parents.Skip(1))
 				{
-					Write($"D {QuotePath(change.Path)}\n");
-					continue;
+					var landing = await monorepo.Repo.Objects.ReadCommitAsync(id, ct);
+					var before = landing.Parents.Count > 0 ? (await monorepo.Repo.Objects.ReadCommitAsync(landing.Parents[0], ct)).Tree : (ObjectId?)null;
+					var changes = await monorepo.Repo.Trees.DiffAsync(before, landing.Tree, "", ct);
+					var trailers = $"Change-Id: {landing.ChangeId.Hex}\n" + (line is null ? "" : $"Bassia-Line: {line}\n");
+					await WriteCommitAsync(landing, trailers, changes.Select(c => (c.Path, c.New)), first && exported > 0);
+					first = false;
+					foreach (var change in changes)
+					{
+						overlay[change.Path] = change.New;
+					}
+
+					count++;
 				}
 
-				var mode = change.New.Kind == EntryKind.Symlink ? "120000" : change.New.Executable ? "100755" : "100644";
-				Write($"M {mode} inline {QuotePath(change.Path)}\n");
-				Data(await monorepo.Repo.Objects.ReadContentAsync(change.New, ct));
+				var fixes = new List<(string Path, Leaf? Leaf)>();
+				var direct = await monorepo.Repo.Trees.DiffAsync(previous, next.Tree, "", ct);
+				foreach (var change in direct)
+				{
+					var have = overlay.TryGetValue(change.Path, out var o) ? o : change.Old;
+					if (!SameLeaf(have, change.New))
+					{
+						fixes.Add((change.Path, change.New));
+					}
+				}
+
+				var inDirect = direct.Select(c => c.Path).ToHashSet(StringComparer.Ordinal);
+				foreach (var (path, leaf) in overlay.Where(e => !inDirect.Contains(e.Key)))
+				{
+					var want = await monorepo.Repo.Trees.GetAsync(next.Tree, path, ct);
+					if (!SameLeaf(leaf, want))
+					{
+						fixes.Add((path, want));
+					}
+				}
+
+				await WriteCommitAsync(commit, $"Change-Id: {commit.ChangeId.Hex}\nBassia-Seq: {next.Seq}\n", fixes, false);
+				previous = next.Tree;
+				count++;
+				continue;
 			}
 
-			Write("\n");
+			var plain = await monorepo.Repo.Trees.DiffAsync(previous, next.Tree, "", ct);
+			await WriteCommitAsync(commit, $"Change-Id: {commit.ChangeId.Hex}\nBassia-Seq: {next.Seq}\n", plain.Select(c => (c.Path, c.New)), first && exported > 0);
+			first = false;
 			previous = next.Tree;
 			count++;
 		}
@@ -426,6 +482,11 @@ internal sealed class GitExporter(Monorepo monorepo)
 		await GitProcess.RunAsync(gitDir, ["config", "bassia.exportedSeq", main.Seq.ToString(CultureInfo.InvariantCulture)], null, ct);
 		return (exported, main.Seq, count);
 	}
+
+	private static readonly System.Text.RegularExpressions.Regex LineName = new(@"^Deliver line '([^']+)'");
+
+	private static bool SameLeaf(Leaf? a, Leaf? b) =>
+		Equals(a, b);
 
 	private static string Sanitize(string text) => new(text.Where(c => c is not ('<' or '>' or '\n')).ToArray());
 

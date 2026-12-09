@@ -63,6 +63,52 @@ public sealed class GitInteropTests : IDisposable
 	}
 
 	[Fact]
+	public async Task ADeliveredLine_ExportsOneCommitPerLanding_ThenTheDelivery()
+	{
+		var root = temp.Combine("repo");
+		await OkAsync(temp.Path, "init", "-path", root);
+		await OkAsync(root, "workspace", "create", "seed");
+		var seed = Path.Combine(root, "workspaces", "seed");
+		Directory.CreateDirectory(Path.Combine(seed, "api"));
+		Directory.CreateDirectory(Path.Combine(seed, "web"));
+		await File.WriteAllTextAsync(Path.Combine(seed, "api", "a.cs"), "a1\n");
+		await File.WriteAllTextAsync(Path.Combine(seed, "api", "b.cs"), "b1\n");
+		await File.WriteAllTextAsync(Path.Combine(seed, "web", "app.js"), "w1\n");
+		await OkAsync(root, "workspace", "land", "seed");
+		await OkAsync(root, "line", "create", "api", "-context", "api/,~*");
+
+		foreach (var (name, file, text) in new[] { ("one", "a.cs", "a2\n"), ("two", "b.cs", "b2\n") })
+		{
+			await OkAsync(root, "workspace", "create", name, "-on", "api", "-intent", $"change {file}");
+			await File.WriteAllTextAsync(Path.Combine(root, "workspaces", name, "api", file), text);
+			Assert.Equal("line:api", (await OkAsync(root, "workspace", "land", name))["target"]);
+		}
+
+		// Mainline moves outside the line meanwhile: the delivery carries that drift, not the landings.
+		await OkAsync(root, "workspace", "create", "web");
+		await File.WriteAllTextAsync(Path.Combine(root, "workspaces", "web", "web", "app.js"), "w2\n");
+		await OkAsync(root, "workspace", "land", "web");
+		var delivered = await OkAsync(root, "line", "deliver", "api");
+		Assert.Equal("mainline", delivered["target"]);
+
+		var mirror = temp.Combine("mirror");
+		var export = await OkAsync(root, "export", "-git", mirror);
+		Assert.Equal(5L, export["commits"]);
+		var subjects = (await GitAsync(mirror, "log", "--format=%s", "main")).Split('\n');
+		Assert.Equal("change a.cs", subjects[2]);
+		Assert.Equal("change b.cs", subjects[1]);
+		Assert.StartsWith("Deliver line 'api'", subjects[0]);
+		var landing = await GitAsync(mirror, "log", "-1", "--format=%B", "main~1");
+		Assert.Contains("Bassia-Line: api", landing);
+		Assert.DoesNotContain("Bassia-Seq:", landing);
+		Assert.Equal("api/b.cs", await GitAsync(mirror, "diff", "--name-only", "main~2", "main~1"));
+		Assert.Equal("a2", await GitAsync(mirror, "show", "main:api/a.cs"));
+		Assert.Equal("b2", await GitAsync(mirror, "show", "main:api/b.cs"));
+		Assert.Equal("w2", await GitAsync(mirror, "show", "main:web/app.js"));
+		Assert.Contains("Bassia-Seq: 3", await GitAsync(mirror, "log", "-1", "--format=%B", "main"));
+	}
+
+	[Fact]
 	public async Task WithoutHistory_EachRepositoryIsOneBaseline_UnderItsPrefix()
 	{
 		var lib = await RepositoryAsync("lib", ("a.txt", "1\n", "one", 1000), ("a.txt", "2\n", "two", 2000));

@@ -20,10 +20,10 @@
 			@if (folder is not null)
 			{
 				<table class="list">
-					<tr><th>Name</th><th>Kind</th><th>Size</th></tr>
+					<tr><th>Name</th><th>Kind</th><th>Size</th>@if (!spec.IsAll) { <th>Access</th> }</tr>
 					@if (folderPath.Length > 0)
 					{
-						<tr><td class="id"><a href="@Link(PathNames.Parent(folderPath))">..</a></td><td></td><td></td></tr>
+						<tr><td class="id"><a href="@Link(PathNames.Parent(folderPath))">..</a></td><td></td><td></td>@if (!spec.IsAll) { <td></td> }</tr>
 					}
 					@foreach (var entry in folder.Entries)
 					{
@@ -32,6 +32,11 @@
 							<td class="id"><a href="@Link(child)">@entry.Name@(entry.Kind == EntryKind.Tree ? "/" : "")</a></td>
 							<td>@Format.Kind(entry.Kind)</td>
 							<td>@(entry.Kind == EntryKind.Tree ? "" : Format.Size(entry.Size))</td>
+							@if (!spec.IsAll)
+							{
+								var access = Format.Access(spec, child, entry.Kind == EntryKind.Tree);
+								<td><span class="access access-@access">@access</span></td>
+							}
 						</tr>
 					}
 				</table>
@@ -111,6 +116,8 @@
 	private string FilePath => PathNames.Normalize(PathQuery ?? "");
 
 	private WorkspaceState? state;
+
+	private ContextSpec spec => ContextSpec.Of(state?.Record.Context);
 	private string folderPath = "";
 	private Tree? folder;
 	private Leaf? file;

@@ -15,14 +15,18 @@ public sealed record WorkspaceSummary(
 	ObjectId Head,
 	ObjectId Base,
 	ObjectId Working,
-	ObjectId? Candidate = null)
+	ObjectId? Candidate = null,
+	string? Kind = null)
 {
 	public bool IsOpen => WorkspaceStatus.IsOpen(Status);
+
+	/// <summary>Whether the workspace is a subtree line.</summary>
+	public bool IsLine => Kind == WorkspaceKind.Line;
 
 	/// <summary>What a record says at a head. Times are cut to the millisecond a stored record keeps, so a summary made from a record in hand equals one read back.</summary>
 	public static WorkspaceSummary Of(ObjectId head, WorkspaceRecord record) =>
 		new(record.Id, record.Name, record.Status, record.Owner, record.Parent, record.BaseSeq, Milliseconds(record.Created),
-			record.Closed is { } closed ? Milliseconds(closed) : null, head, record.Base, record.Working);
+			record.Closed is { } closed ? Milliseconds(closed) : null, head, record.Base, record.Working, Kind: record.Kind);
 
 	private static DateTimeOffset Milliseconds(DateTimeOffset time) => DateTimeOffset.FromUnixTimeMilliseconds(time.ToUnixTimeMilliseconds());
 }

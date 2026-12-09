@@ -15,6 +15,8 @@ using Bassia.Core.Storage;
 /// <item><c>*</c>, <c>*.md</c>, <c>docs/*.md</c>: files matching the glob at that depth (<c>*</c> stays within one
 /// name, <c>**</c> crosses folders: <c>**/*.proto</c>); <c>src/*/</c> (trailing slash): matching directories, whole.</item>
 /// <item><c>!pattern</c>: exclude what it matches (<c>!api/testdata/</c>).</item>
+/// <item><c>~pattern</c>: contain what it matches read-only (<c>~libs/shared/</c>): it is in the folder and readable, but
+/// a snapshot refuses to create, change or delete it.</item>
 /// </list>
 /// No rules is the whole monorepo. <c>.bassia.toml</c> is always in context (it holds the ignore rules a snapshot
 /// needs). Directories outside the context still appear, empty, at its edge, so a folder shows the monorepo's shape.
@@ -36,6 +38,18 @@ public sealed class ContextSpec : IEquatable<ContextSpec>
 	public IReadOnlyList<string> Patterns { get; }
 
 	public bool IsAll => rules.Count == 0;
+
+	/// <summary>Whether any rule is read-only (<c>~</c>).</summary>
+	public bool HasReadOnly => rules.Any(rule => rule.ReadOnly);
+
+	/// <summary>Whether any rule makes paths writable: a plain (not <c>~</c>, not <c>!</c>) rule, or no rules at all.</summary>
+	public bool HasWritable => rules.Count == 0 || rules.Any(rule => !rule.ReadOnly && !rule.Exclude);
+
+	/// <summary>The rules that are not read-only (writable includes and excludes), as given.</summary>
+	public IReadOnlyList<string> WritablePatterns => rules.Where(rule => !rule.ReadOnly).Select(rule => rule.Text).ToList();
+
+	/// <summary>The read-only rules, as given (with their <c>~</c>).</summary>
+	public IReadOnlyList<string> ReadOnlyPatterns => rules.Where(rule => rule.ReadOnly).Select(rule => rule.Text).ToList();
 
 	/// <summary>Parses comma- or newline-separated rules; "all", or no rules, is the whole monorepo.</summary>
 	public static ContextSpec Parse(IEnumerable<string> patterns)
@@ -111,16 +125,48 @@ public sealed class ContextSpec : IEquatable<ContextSpec>
 			return true;
 		}
 
-		var inside = false;
+		return Decide(path) is not null;
+	}
+
+	/// <summary>
+	/// Whether the file at <paramref name="path"/> is in context and writable: the last rule matching it is a plain
+	/// include, not a read-only (<c>~</c>) one. <c>.bassia.toml</c> is writable unless a read-only rule takes it.
+	/// </summary>
+	public bool IsWritable(string path)
+	{
+		if (rules.Count == 0)
+		{
+			return true;
+		}
+
+		var decided = Decide(path);
+		return decided is null ? path == Version.RepoPolicy.FileName && !(LastMatch(path)?.ReadOnly ?? false) : !decided.ReadOnly;
+	}
+
+	/// <summary>Whether <paramref name="path"/> is in context but read-only.</summary>
+	public bool IsReadOnly(string path) => Contains(path) && !IsWritable(path);
+
+	/// <summary>
+	/// Whether this spec, as a line's subtree, owns <paramref name="path"/>: a writable rule takes it. <c>.bassia.toml</c>
+	/// is never owned, and a spec with no rules owns nothing (a line is never the whole monorepo).
+	/// </summary>
+	public bool Owns(string path) => rules.Count > 0 && path != Version.RepoPolicy.FileName && Decide(path) is { ReadOnly: false };
+
+	/// <summary>The last rule matching the file, if it is an include (plain or read-only); null when excluded or unmatched.</summary>
+	private Rule? Decide(string path) => LastMatch(path) is { Exclude: false } rule ? rule : null;
+
+	private Rule? LastMatch(string path)
+	{
+		Rule? last = null;
 		foreach (var rule in rules)
 		{
 			if (rule.MatchesFile(path))
 			{
-				inside = !rule.Exclude;
+				last = rule;
 			}
 		}
 
-		return inside;
+		return last;
 	}
 
 	/// <summary>Whether anything under the directory <paramref name="dir"/> may be in context: if not, its subtree is never read.</summary>
@@ -140,6 +186,9 @@ public sealed class ContextSpec : IEquatable<ContextSpec>
 
 		public required bool Exclude { get; init; }
 
+		/// <summary>A <c>~</c> rule: what it matches is in context, read-only.</summary>
+		public required bool ReadOnly { get; init; }
+
 		/// <summary>Per segment: a regex for one name, or null for "**".</summary>
 		public required Regex?[] Segments { get; init; }
 
@@ -151,21 +200,29 @@ public sealed class ContextSpec : IEquatable<ContextSpec>
 
 		public static Rule Parse(string text)
 		{
-			var exclude = text.StartsWith('!');
-			var body = (exclude ? text[1..] : text).Replace('\\', '/').Trim();
+			var readOnly = text.StartsWith('~');
+			var rest = readOnly ? text[1..].TrimStart() : text;
+			var exclude = rest.StartsWith('!');
+			if (readOnly && exclude)
+			{
+				throw new VersionException($"Invalid context rule '{text}': a rule is read-only ('~') or an exclusion ('!'), not both.");
+			}
+
+			var body = (exclude ? rest[1..] : rest).Replace('\\', '/').Trim();
 			var directory = body.EndsWith('/');
 			body = body.Trim('/');
 			if (body.Length == 0 || body.Split('/').Any(part => part is "." or ".."))
 			{
-				throw new VersionException($"Invalid context rule '{text}': a path from the root of the tree, such as 'api/', 'docs/*.md' or '!api/testdata/'.");
+				throw new VersionException($"Invalid context rule '{text}': a path from the root of the tree, such as 'api/', 'docs/*.md', '~libs/' or '!api/testdata/'.");
 			}
 
 			var literal = !body.Contains('*') && !body.Contains('?');
 			var parts = body.Split('/');
 			return new Rule
 			{
-				Text = (exclude ? "!" : "") + body + (directory ? "/" : ""),
+				Text = (readOnly ? "~" : exclude ? "!" : "") + body + (directory ? "/" : ""),
 				Exclude = exclude,
+				ReadOnly = readOnly,
 				Segments = parts.Select(part => part == "**" ? null : SegmentRegex(part)).ToArray(),
 				// A literal path is a file of that name, or a directory with its subtree.
 				Subtree = directory || literal,

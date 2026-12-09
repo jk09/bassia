@@ -30,9 +30,17 @@ internal static class WorkspaceCommands
 			lazy: monorepo.IsLazy(invocation.Get("materialize")));
 		var data = await WorkspaceAsync(monorepo.Repo, state);
 		var files = Materialization(local, data);
+		var onLine = state.Record.Parent is { } parent && await monorepo.Repo.FindWorkspaceAsync(parent) is { Record.IsLine: true };
+		if (onLine)
+		{
+			data["line"] = invocation.Get("on");
+		}
+
 		return Ok(invocation, (state.Record.Parent is null
 			? $"Created workspace '{name}' on mainline seq {state.Record.BaseSeq} in '{local.Root}'. Edit there; 'bassia workspace check' tells whether it can land."
-			: $"Created workspace '{name}' stacked on '{invocation.Get("on")}' in '{local.Root}'. It lands after the workspace it is stacked on.") + files, data);
+			: onLine
+				? $"Created workspace '{name}' on line '{invocation.Get("on")}' in '{local.Root}'. It lands into the line ('bassia line deliver' takes the line's work to mainline)."
+				: $"Created workspace '{name}' stacked on '{invocation.Get("on")}' in '{local.Root}'. It lands after the workspace it is stacked on.") + files, data);
 	}
 
 	public static async Task<int> CloneAsync(Invocation invocation)
@@ -85,7 +93,7 @@ internal static class WorkspaceCommands
 		if (edits.Count == 0)
 		{
 			var shown = await WorkspaceAsync(monorepo.Repo, state);
-			shown["paths_in_context"] = await PathsInContextAsync(monorepo, state, current);
+			await CountPathsAsync(monorepo, state, current, shown);
 			return Ok(invocation, $"Workspace '{state.Name}' contains {current} ({shown["paths_in_context"]} file(s) of its tree).", shown);
 		}
 
@@ -97,7 +105,7 @@ internal static class WorkspaceCommands
 		};
 		var (after, result) = await monorepo.Workspaces.SetContextAsync(state, next);
 		var data = await WorkspaceAsync(monorepo.Repo, after);
-		data["paths_in_context"] = await PathsInContextAsync(monorepo, after, next);
+		await CountPathsAsync(monorepo, after, next, data);
 		if (result is not null)
 		{
 			data["files_added"] = result.Added;
@@ -110,12 +118,20 @@ internal static class WorkspaceCommands
 			: $"Workspace '{state.Name}' now contains {next} ({data["paths_in_context"]} file(s) of its tree).{folder} 'bassia workspace undo' reverts it.", data);
 	}
 
-	/// <summary>How many files of the workspace's working tree its context-spec contains (reads trees in context only).</summary>
-	private static async Task<int> PathsInContextAsync(Monorepo monorepo, WorkspaceState state, Core.Workspaces.ContextSpec context)
+	/// <summary>
+	/// How many files of the workspace's working tree its context-spec contains (<c>paths_in_context</c>), and of those,
+	/// how many are read-only (<c>paths_read_only</c>, reported when the spec has read-only rules). Reads trees in context only.
+	/// </summary>
+	private static async Task CountPathsAsync(Monorepo monorepo, WorkspaceState state, Core.Workspaces.ContextSpec context, Dictionary<string, object?> data)
 	{
 		var tree = (await monorepo.Repo.Objects.ReadCommitAsync(state.Record.Working)).Tree;
 		var all = await monorepo.Repo.Trees.DiffAsync(null, tree, "", context.IsAll ? null : context.MayContainUnder);
-		return all.Count(change => change.New is { } leaf && leaf.Kind != EntryKind.Tree && context.Contains(change.Path));
+		var files = all.Where(change => change.New is { } leaf && leaf.Kind != EntryKind.Tree && context.Contains(change.Path)).Select(change => change.Path).ToList();
+		data["paths_in_context"] = files.Count;
+		if (context.HasReadOnly)
+		{
+			data["paths_read_only"] = files.Count(path => !context.IsWritable(path));
+		}
 	}
 
 	/// <summary>How a new folder's files were made: block-cloned from the clone cache (Dev Drive), or written; and what it contains.</summary>
@@ -351,7 +367,7 @@ internal static class WorkspaceCommands
 	private static LandRequest Request(Invocation invocation, WorkspaceState state, bool dryRun) =>
 		new(state.Id, invocation.Has("strict"), invocation.List("reads"), LeaseTokens(invocation), invocation.Has("keep"), dryRun);
 
-	private static IReadOnlyList<LeaseToken> LeaseTokens(Invocation invocation) => invocation.List("lease-token").Select(item =>
+	internal static IReadOnlyList<LeaseToken> LeaseTokens(Invocation invocation) => invocation.List("lease-token").Select(item =>
 	{
 		var parts = item.Split(':');
 		return parts.Length == 2 && long.TryParse(parts[1], out var token) ? new LeaseToken(parts[0], token) : throw invocation.Usage($"'{item}' is not <lease-id>:<token>.");

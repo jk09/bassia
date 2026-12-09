@@ -496,10 +496,13 @@ public sealed class RemoteLeaseStore(ServerConnection server) : ILeaseStore
 }
 
 /// <summary>Landing on the server: the only place mainline advances for a clone.</summary>
-public sealed class RemoteLanding(ServerConnection server) : ILanding
+public sealed class RemoteLanding(ServerConnection server) : ILanding, ILineDelivery
 {
 	public Task<LandResult> LandAsync(LandRequest request, CancellationToken ct = default) =>
 		server.PostAsync<LandResult>("land", Api.LandRequestDto.From(request), ct);
+
+	public Task<LandResult> DeliverAsync(string line, string? agent, bool dryRun = false, IReadOnlyList<LeaseToken>? leases = null, CancellationToken ct = default) =>
+		server.PostAsync<LandResult>("lines/deliver", new Api.DeliverRequest(line, agent, dryRun, leases), ct);
 }
 
 /// <summary>The server's live conflict overview, which its reconciler keeps current.</summary>

@@ -173,7 +173,11 @@ public sealed class LandingPlanner(Repository repo, IMergeDriver? semantic = nul
 	}
 }
 
-/// <summary>An open workspace as the conflict overview shows it: its reconciled candidate, if any yet.</summary>
+/// <summary>
+/// An open workspace as the conflict overview shows it: its reconciled candidate, if any yet. For a workspace on a line,
+/// <see cref="Line"/> names the line and the outcome is that of a landing into the line, decided when the overview is
+/// read; <see cref="IsLine"/> marks a line itself (its outcome: what a delivery would do).
+/// </summary>
 public sealed record WorkspaceReconciliation(
 	string Workspace,
 	string Name,
@@ -188,7 +192,9 @@ public sealed record WorkspaceReconciliation(
 	int Touched,
 	IReadOnlyList<PathConflict> Conflicts,
 	IReadOnlyList<string> Merged,
-	IReadOnlyList<string> Overlaps);
+	IReadOnlyList<string> Overlaps,
+	string? Line = null,
+	bool IsLine = false);
 
 /// <summary>A path that two or more open workspaces change: whoever lands second will meet the first.</summary>
 public sealed record PathOverlap(string Path, IReadOnlyList<string> Workspaces);
@@ -230,6 +236,9 @@ public sealed class Reconciler(Repository repo, LandingPlanner planner) : IConfl
 	/// <summary>Reconciles stale candidates when the overview is read: for a local monorepo, which runs no background work.</summary>
 	public bool ReconcileOnRead { get; set; }
 
+	/// <summary>Decides landings into lines for the overview (workspaces on a line are not reconciled with mainline).</summary>
+	public LinePlanner? LinePlanner { get; set; }
+
 	/// <summary>Raised after a candidate was stored (the server publishes it on the watch stream).</summary>
 	public event Action<Candidate>? Reconciled;
 
@@ -255,7 +264,8 @@ public sealed class Reconciler(Repository repo, LandingPlanner planner) : IConfl
 		{
 			var existing = await repo.Views.GetHeadAsync(name, ct);
 			var workspace = await repo.FindWorkspaceAsync(workspaceId, ct);
-			if (workspace is null || !workspace.IsOpen)
+			// A workspace on an open line lands into the line, not mainline: it has no mainline candidate.
+			if (workspace is null || !workspace.IsOpen || (workspace.Record.Parent is { } parent && await repo.FindWorkspaceAsync(parent, ct) is { IsOpen: true, Record.IsLine: true }))
 			{
 				if (existing is { } stale)
 				{
@@ -351,8 +361,17 @@ public sealed class Reconciler(Repository repo, LandingPlanner planner) : IConfl
 		var candidates = summaries.ToDictionary(summary => summary.Id, summary => summary.Candidate);
 		await repo.Objects.PrefetchAsync(candidates.Values.OfType<ObjectId>(), ct);
 		var rows = new List<(WorkspaceState Workspace, Candidate? Candidate, bool Current)>();
+		var lines = open.Where(workspace => workspace.Record.IsLine).ToDictionary(workspace => workspace.Id);
+		var linePlans = new Dictionary<string, (string Line, LinePlan Plan)>(StringComparer.Ordinal);
 		foreach (var workspace in open)
 		{
+			if (workspace.Record.Parent is { } parent && lines.TryGetValue(parent, out var line) && LinePlanner is not null)
+			{
+				linePlans[workspace.Id] = (line.Name, await LinePlanner.PlanAsync(workspace.Record, line, ct: ct));
+				rows.Add((workspace, null, true));
+				continue;
+			}
+
 			var candidate = candidates[workspace.Id] is { } stored ? await repo.Objects.ReadCandidateAsync(stored, ct) : null;
 			var current = Matches(candidate, workspace.Record) && !stale.Contains(workspace.Id);
 			if (!current && ReconcileOnRead)
@@ -368,7 +387,7 @@ public sealed class Reconciler(Repository repo, LandingPlanner planner) : IConfl
 		var byPath = new Dictionary<string, List<string>>(StringComparer.Ordinal);
 		foreach (var (workspace, candidate, _) in rows)
 		{
-			foreach (var path in candidate?.Touched ?? [])
+			foreach (var path in linePlans.TryGetValue(workspace.Id, out var inLine) ? inLine.Plan.Touched : candidate?.Touched ?? [])
 			{
 				if (!byPath.TryGetValue(path, out var touching))
 				{
@@ -390,11 +409,18 @@ public sealed class Reconciler(Repository repo, LandingPlanner planner) : IConfl
 		{
 			var record = row.Workspace.Record;
 			var candidate = row.Candidate;
+			if (linePlans.TryGetValue(record.Id, out var inLine))
+			{
+				var plan = inLine.Plan;
+				return new WorkspaceReconciliation(record.Id, record.Name, record.Owner, record.Status, record.BaseSeq, record.Run?.Status == RunStatus.Running,
+					plan.Outcome, plan.Message, null, true, plan.Touched.Count, plan.Conflicts, plan.Merged, overlapping[record.Id].ToList(), inLine.Line);
+			}
+
 			return new WorkspaceReconciliation(record.Id, record.Name, record.Owner, record.Status, record.BaseSeq, record.Run?.Status == RunStatus.Running,
 				candidate?.Outcome ?? "pending", candidate?.Message ?? "Not reconciled yet.", candidate?.MainSeq, row.Current,
 				candidate?.Touched.Count ?? 0,
 				candidate?.Conflicts.Select(conflict => new PathConflict(conflict.Path, conflict.Case, conflict.Policy, conflict.Detail)).ToList() ?? [],
-				candidate?.Merged ?? [], overlapping[record.Id].ToList());
+				candidate?.Merged ?? [], overlapping[record.Id].ToList(), record.IsLine ? record.Name : null, record.IsLine);
 		}).ToList();
 
 		// Hot paths: touched by several open workspaces, in their conflicts now, or behind refused landings.

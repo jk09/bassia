@@ -132,6 +132,61 @@ public sealed class ServerTests : IAsyncLifetime
 	}
 
 	[PostgresFact]
+	public async Task ALine_TakesItsTeamsLandings_AndDeliversThemToMainline_ThroughTheCommandLine()
+	{
+		await OkAsync(temp.Path, "clone", "-from", Url, "-path", "lead", "-token", Token);
+		await OkAsync(temp.Path, "clone", "-from", Url, "-path", "dev", "-token", Token);
+		var lead = temp.Combine("lead");
+		var dev = temp.Combine("dev");
+		await OkAsync(lead, "workspace", "create", "seed");
+		Directory.CreateDirectory(Path.Combine(lead, "workspaces", "seed", "api"));
+		Directory.CreateDirectory(Path.Combine(lead, "workspaces", "seed", "web"));
+		await File.WriteAllTextAsync(Path.Combine(lead, "workspaces", "seed", "README.md"), "# acme\n");
+		await File.WriteAllTextAsync(Path.Combine(lead, "workspaces", "seed", "api", "server.cs"), "class Server {}\n");
+		await File.WriteAllTextAsync(Path.Combine(lead, "workspaces", "seed", "web", "app.js"), "app();\n");
+		await OkAsync(lead, "workspace", "land", "seed");
+
+		var created = await OkAsync(lead, "line", "create", "api", "-context", "api/,~*");
+		Assert.Equal("line", created["kind"]);
+		Assert.Equal(new[] { "api/" }, ((TomlArray)created["owns"]).Cast<string>());
+		var mainSeq = (long)(await OkAsync(dev, "status"))["seq"];
+
+		// A developer works on the line: the subtree is writable, the top-level files read-only, web/ not there.
+		await OkAsync(dev, "workspace", "create", "fix", "-on", "api");
+		var fix = Path.Combine(dev, "workspaces", "fix");
+		Assert.True(File.Exists(Path.Combine(fix, "README.md")));
+		Assert.False(File.Exists(Path.Combine(fix, "web", "app.js")));
+		var context = await OkAsync(dev, "workspace", "context", "fix");
+		Assert.Equal(new[] { "~*" }, ((TomlArray)context["read_only"]).Cast<string>());
+		await File.WriteAllTextAsync(Path.Combine(fix, "README.md"), "# mine\n");
+		await FailAsync(dev, "workspace", "status", "fix");
+		await File.WriteAllTextAsync(Path.Combine(fix, "README.md"), "# acme\n");
+		await File.WriteAllTextAsync(Path.Combine(fix, "api", "server.cs"), "class Server { int port; }\n");
+		var landed = await OkAsync(dev, "workspace", "land", "fix");
+		Assert.Equal("line:api", landed["target"]);
+		Assert.Equal(1L, landed["seq"]);
+		Assert.Equal(mainSeq, (long)(await OkAsync(dev, "status"))["seq"]);
+
+		// Mainline refuses the subtree from anyone but the line.
+		await OkAsync(dev, "workspace", "create", "outsider");
+		await File.WriteAllTextAsync(Path.Combine(dev, "workspaces", "outsider", "api", "server.cs"), "class Other {}\n");
+		var refused = await FailAsync(dev, "workspace", "land", "outsider");
+		Assert.Equal("rejected", refused["outcome"]);
+
+		var lines = await OkAsync(dev, "line", "list");
+		var row = ((TomlTableArray)lines["line"]).Single();
+		Assert.Equal(1L, ((TomlTable)row["line"])["pending"]);
+		Assert.Equal("would-land", (await OkAsync(lead, "line", "deliver", "api", "-check"))["outcome"]);
+		var delivered = await OkAsync(lead, "line", "deliver", "api");
+		Assert.Equal("mainline", delivered["target"]);
+		Assert.Equal(mainSeq + 1, delivered["seq"]);
+		Assert.Contains("class Server { int port; }", (string)(await OkAsync(dev, "mainline", "cat", "api/server.cs"))["content"]);
+		var log = await OkAsync(dev, "line", "log", "api");
+		Assert.True((bool)((TomlTableArray)log["landing"]).Single()["delivered"]);
+		Assert.Equal("closed", (await OkAsync(lead, "line", "close", "api"))["status"]);
+	}
+
+	[PostgresFact]
 	public async Task ASwarmOfAgentsLandingOverlappingTrees_LosesNoUpdate()
 	{
 		var (setupRepo, setupLanding, setupConnection) = Client();

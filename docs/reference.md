@@ -66,6 +66,7 @@ pin a version.
 | replay | Rebase by replay: run a workspace's recorded task again on mainline's head, keeping its change id (`agent replay`). |
 | operation log | Every mutation of mainline or of a workspace is an operation pointing at a view; undo and restore write a new operation. |
 | lease | An advisory hold on a path prefix, exclusive or intent, with a time to live and a fencing token. |
+| line | A team's own trunk over one subtree, like a sparse checkout with its own landings: its workspaces land into it, and it delivers their work to mainline in batches. While it is open only it lands its subtree on mainline. |
 
 A typical session:
 
@@ -161,6 +162,7 @@ The commands removed with the component graph (`component`, `graph`, `tag`, `bra
 | Monorepo | `init [-path <dir>] [-postgres <connection>]`, `clone -from <url> [-path <dir>] [-token <t>] [-postgres <connection>]`, `status`, `version`, `help` |
 | Configuration | `config list`, `config get -key <k>`, `config set -key <k> -value <v>`, `config unset -key <k>` |
 | Workspaces | `workspace create <name> [-path <dir>] [-on <workspace>] [-intent <text>] [-context <rules>] [-materialize full\|lazy]`, `workspace clone -from <w> -name <n> [-context <rules>] [-materialize ...]`, `workspace checkout <w> [-materialize ...]`, `workspace context [<w>] [-set\|-add\|-remove <rules>]`, `workspace mount [<w>]`, `workspace unmount [<w>]`, `workspace list [-all [-limit <n>]]`, `workspace conflicts`, `workspace show`, `workspace status`, `workspace diff [-patch] [-path <p>]`, `workspace snapshot`, `workspace describe -intent <text>`, `workspace check [-strict -reads <p>,...] [-lease-token <id:token>,...]`, `workspace land [-keep] [-strict -reads ...] [-lease-token ...]`, `workspace sync`, `workspace undo`, `workspace restore -op <op>`, `workspace log [-limit <n>]`, `workspace close [-abandon] [-remove]` |
+| Lines | `line create <name> -context <rules> [-intent <text>]`, `line list`, `line show <line>`, `line log <line> [-limit <n>]`, `line deliver <line> [-check] [-lease-token <id:token>,...]`, `line sync <line>`, `line close <line> [-abandon]` |
 | Mainline | `mainline log [-limit <n>] [-path <p>]`, `mainline show [-seq <n>] [-patch]`, `mainline ls [<path>] [-seq <n>]`, `mainline cat <path> [-seq <n>]`, `mainline changed -since <seq> [-prefix <p>]`, `mainline restore -seq <n>` |
 | Leases | `lease list [-prefix <p>]`, `lease acquire <prefix> [-workspace <w>] [-mode exclusive\|intent] [-ttl <s>] [-wait <s>]`, `lease renew -id <id> -token <n>`, `lease release -id <id> -token <n>` |
 | Agentic runs | `agent start (-prompt <text> \| -run <command...>) [-workspace <w>] [-name <n>] [-on <w>] [-model <m>] [-land] [-keep] [-lease <p>,...] [-lease-wait <s>] [-detach]`, `agent list [-status <s>]`, `agent show`, `agent logs [-tail <n>]`, `agent wait [-timeout <s>]`, `agent stop`, `agent replay <run\|workspace> [-land]`, `agent job` (in a container: clone, then start or replay from `BASSIA_JOB_ARGS`) |
@@ -224,6 +226,9 @@ bassia workspace context api-fix                                                
     crosses folders (`**/*.proto`).
   - `src/*/`, with a trailing slash, contains the matching directories whole.
   - `!pattern` excludes what it matches.
+  - `~pattern` contains what it matches **read-only**: the workspace has those files and its agent reads them, but
+    may not change them (`~*`, `~libs/shared/`). `~!` is an error; a later rule overrides an earlier `~` rule as
+    usual, so `~*,api/` makes `api/` writable and the rest of the top level read-only.
 
   `all`, or no rules, is everything. `.bassia.toml` is always in context. `@name` expands to a profile of
   `.bassia.toml`; the workspace records the expanded rules.
@@ -241,7 +246,9 @@ bassia workspace context api-fix                                                
   paths and snapshots nothing; `status`, `check`, `land` and every other command that snapshots fail the same way, and
   so do Studio's edits. A run whose agent changed such a path fails, and nothing of its last edits is taken. Widen the
   context (`workspace context -add <rule>`, or a `-set` that takes the paths in: the change is then snapshotted within
-  the new spec) or undo those changes. A run sees its spec in `BASSIA_CONTEXT`.
+  the new spec) or undo those changes. A run sees its spec in `BASSIA_CONTEXT`. A change to a read-only path is
+  refused the same way, naming the paths ("read-only ... Make them writable"); touching a file without changing its
+  content is not a change. Read-only files are not made read-only on disk.
 - **What is outside stays as it is.** The workspace's tree still holds everything: sync and landing carry paths
   outside the context along unchanged. A directory outside the context shows as an empty folder, so an agent sees the
   monorepo's shape; files outside it at in-context levels are not shown.
@@ -250,7 +257,8 @@ bassia workspace context api-fix                                                
   the workspace changed against its base is refused, naming the paths. Every client's folder follows the record: on
   the next command there, files the new spec drops leave the folder and files it adds are written.
 - Results report `context` (the rules; `all` for everything) for every workspace, `files_in_folder` when a folder is
-  made, and `paths_in_context` from `workspace context`.
+  made, and `paths_in_context` from `workspace context`; with read-only rules they also report `writable` and
+  `read_only` (the rules of each kind) and `workspace context` reports `paths_read_only`.
 - **Load rules are gone.** Context-specs replaced them: `-load`, `workspace load` and the `workspace.load` setting
   fail and name the replacement. A `[load]` table in `.bassia.toml` is no longer read (landings are unaffected); a new
   workspace without `-context` asks to rename it to `[context]`.
@@ -404,6 +412,56 @@ min_similarity = 0.5               # both sides must keep this share of the base
 | `semantic` | A language-aware merge driver (`merge.semantic_driver`, weave's `weave-driver` by default) merges edits to disjoint entities. At landing the result is machine-merged and lands only after the validation hook (`land.validate` locally, `-validate` on the server) passes; without a hook, as `replay`. `workspace sync` uses the driver too. |
 | `conflict` | Stored as a conflict in the workspace by `sync`; mainline refuses conflicts until they are resolved. |
 
+## Subtree lines
+
+A **line** lets a team work on one subtree of the monorepo, as git's sparse checkout does, but with its own trunk:
+the team's workspaces land into the line, not into mainline, so minor changes do not each take a turn on the
+sequential mainline. The line delivers them to mainline in batches.
+
+```sh
+bassia line create api -context "api/,~*,~libs/shared/" -intent "API team"   # owns api/, reads the top level and libs/shared/
+bassia workspace create fix-paging -on api                                    # a workspace on the line; or: agent start -on api
+bassia workspace land fix-paging                                              # target = "line:api": the line's next line seq
+bassia line log api                                                           # landings into the line, delivered or not
+bassia line deliver api                                                       # one mainline seq for everything waiting
+```
+
+- **A line is a workspace** of kind `line` (`workspace list` and Studio mark it), with a context-spec. Its writable
+  rules are the subtree it **owns**; its `~` rules are what it may read. A line needs at least one writable rule and
+  cannot own everything; `.bassia.toml` is never owned. Open lines own **disjoint** subtrees: `line create` refuses a
+  spec that owns a file of mainline another open line owns, or a rule nested in another line's.
+- **Ownership is exclusive.** While a line is open, mainline refuses (`rejected`) a landing from any other workspace
+  that changes a path the line owns, naming the line. Close the line, or land the change through it.
+- **Workspaces on a line** (`workspace create <n> -on <line>`, `agent start -on <line>`) start from the line's
+  working tree and inherit its context-spec. A `-context` of their own may narrow it but not make writable what the
+  line does not own. `workspace land` lands them **into the line**: their change is merged onto the line's tree (a
+  three-way merge, `textmerge` where `.bassia.toml` says so, otherwise `needs-replay` or `conflict` as on mainline),
+  the line's **line seq** grows by one, and mainline does not move. The result says `target = "line:<name>"`.
+  `-keep` keeps the workspace open, now based on the line's new state; `-strict -reads` checks the reads against the
+  line's tree.
+- **Delivery** (`line deliver`, or Studio's **Deliver**) lands everything waiting on the line on mainline as one seq,
+  through the normal landing path (conflict policies, leases, validation). Its intent lists the delivered landings,
+  and its commit keeps each of them as a further parent, so `bassia export` writes one git commit per landing. Mainline
+  that moved outside the subtree meanwhile is merged in; the line stays open on the new head. `-check` only says
+  whether it could land now. A delivery is the line's owner's (or an admin's) to make.
+- **Automatic delivery**, off by default, from mainline's `.bassia.toml`:
+
+  ```toml
+  [lines]
+  deliver_after_landings = 10   # once a line holds this many undelivered landings
+  deliver_after_minutes = 60    # once its oldest undelivered landing is this old
+  ```
+
+  Checked after every landing into a line, and by `bassia-server` once a minute (on one node at a time). A failed
+  automatic delivery is recorded on the line (`last_error`) and tried again later.
+- **Sync.** `line sync <line>` moves the line's read-only part to mainline's head; workspaces on it see that on their
+  next `workspace sync`. Delivery does this as well.
+- **Closing.** `line close <line>` closes it and opens its subtree to every workspace again; it is refused while
+  landings wait for delivery, unless `-abandon`, which drops them.
+- `line list`, `line show` and `line log` report what a line owns and reads, its line seq, its base, the pending
+  landings, the workspaces on it and its last delivery. A server publishes `line-landed` on its change stream for every
+  landing into a line.
+
 ## Leases
 
 A lease holds a path prefix for a workspace: `exclusive` (excludes every overlapping lease) or `intent` (announces
@@ -446,7 +504,9 @@ message as its intent and the git author as its author. Submodules are skipped a
 
 `bassia export -git <dir> [-branch main]` writes mainline into a git repository with `git fast-import`, one git commit
 per landing in seq order, each with the intent as its message, the agent as its author and `Change-Id:` and
-`Bassia-Seq:` trailers. The last exported seq is kept in the repository's config (`bassia.exportedSeq`), so the next
+`Bassia-Seq:` trailers. A line's delivery is written as one git commit per delivered landing (its intent, author and
+change id, and a `Bassia-Line:` trailer), then the delivery commit, which carries `Bassia-Seq:` and whatever else
+mainline's tree holds at that seq (mainline's moves outside the subtree, merges). The last exported seq is kept in the repository's config (`bassia.exportedSeq`), so the next
 export continues from there.
 
 ## Bassia server
@@ -619,7 +679,7 @@ The RPC surface under `/api/v1` is what a client's remote stores call:
 | --- | --- |
 | `GET /main` | GetHead: mainline's head operation, seq, commit and tree. |
 | `GET /main/log?from=&count=`, `GET /main/indexed` | The mainline index: the landings at and below a seq, newest first (operation, view, commit, tree, workspace, time), and how many it holds. |
-| `GET /watch` | A stream (server-sent events) of landings with the prefixes they touched, of workspaces that moved, and of workspaces reconciled (`reconciled`) - whichever node they happened on. `resync` means events may have been missed (a node lost its connection to the others, or an event was too large to pass on): look at the state again. |
+| `GET /watch` | A stream (server-sent events) of landings with the prefixes they touched, of workspaces that moved, of workspaces reconciled (`reconciled`) and of landings into a line (`line-landed`) - whichever node they happened on. `resync` means events may have been missed (a node lost its connection to the others, or an event was too large to pass on): look at the state again. |
 | `GET /conflicts` | The live conflict overview: every open workspace reconciled with mainline, overlaps between open workspaces, hot paths. |
 | `POST /objects/fetch` | GetObjects: many objects in one binary reply (structural objects and chunks under 256 KiB); what it leaves out is read on its direct URL. A reply stops adding objects at its byte budget (`-fetch-budget`) and says in `X-Bassia-Truncated` how many of the last ids it did not look at; the client asks for those again. |
 | `POST /objects/put` | Many small objects in one binary request, each checked like a single put. |
@@ -631,7 +691,8 @@ The RPC surface under `/api/v1` is what a client's remote stores call:
 | `GET /heads...`, `POST /heads/advance` | Workspace heads, by compare-and-swap; `main` is refused (only landing moves it), and so are the server's `rc/` candidate heads. A workspace head must point at an operation of that workspace; the server records it in the workspace registry from the operation it reads itself. |
 | `GET /workspaces?open=&limit=&before=`, `GET /workspaces/find?reference=`, `POST /workspaces/get`, `GET /workspaces/stale?seq=` | The workspace registry: open workspaces (oldest first) or closed ones (newest first, in pages), the workspaces a name or prefix may mean, workspaces by id, and the open workspaces not reconciled with mainline at a seq. |
 | `POST /leases/acquire`, `renew`, `release`, `GET /leases` | Leases; waiting happens on the server. |
-| `POST /land` | Land (or check, with `dry_run`) a workspace. |
+| `POST /land` | Land (or check, with `dry_run`) a workspace; a workspace on an open line lands into the line. |
+| `POST /lines/deliver` | Deliver (or check, with `dry_run`) a line's waiting landings to mainline; the line's owner or an admin. |
 
 Objects are immutable, so a client caches every object it reads in `.bassia/cache`, shared by all its workspaces, and
 never asks again. Chunks of 256 KiB and more go between the client and the blob container directly on signed URLs
@@ -668,6 +729,12 @@ Delivered in slices (feature record `bassia-681e8902`):
 - **Conflicts**: from the server's live conflict overview, every open workspace that cannot land now and why, the open
   workspaces that overlap on a path, and the hot paths; it refreshes as the server reconciles.
 - **Leases**: live leases; acquire (exclusive or intent) for a workspace, release.
+- **Lines**: the open lines (what each owns and reads, line seq, pending landings, workspaces, last delivery) and
+  **New line**. A line's page has **Check delivery**, **Deliver**, **Sync**, **New workspace** and **Run an agent**
+  on the line, **Files**, **Close** and **Abandon**, and lists its workspaces, its landings and the diff waiting for
+  delivery. A workspace on a line has **Land into line** and shows the line as its base; the context row of a workspace
+  marks writable and read-only rules, the file browser shows each path's access (writable, read-only, partial,
+  outside) and refuses saves to read-only files, and Workspaces and Conflicts mark lines and group workspaces by line.
 
 - **Agentic runs**: every run (those started here and those recorded on workspaces by the CLI); **New run** with a
   prompt or a command, in a new workspace (on mainline or stacked) or an existing one, with leases, a context-spec and
@@ -882,7 +949,7 @@ the head, as before; garbage collection uses the index only when it holds every 
 A workspace is a head `ws/<id>` pointing at an operation whose view holds its record; a reconciled candidate is a head
 `rc/<id>`. The **workspace registry** (`IWorkspaceIndex`) is what answers questions about workspaces without reading
 the operation behind every head: for each workspace head a row with what its record says (name, status, owner, base
-seq, created, closed, its commits), and for each candidate the commits and mainline seq it was computed for and the
+seq, created, closed, its commits, its kind: `line` or none, since `state` migration 6), and for each candidate the commits and mainline seq it was computed for and the
 paths its workspace touches. It is derived, like the path index: dropped, it is rebuilt from the heads
 (`Repository.SyncWorkspaceIndexAsync`).
 

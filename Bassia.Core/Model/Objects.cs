@@ -177,7 +177,43 @@ public sealed record WorkspaceRecord(
 	LandRecord? LastLand = null,
 	string? ReplayOf = null,
 	DateTimeOffset? Closed = null,
-	IReadOnlyList<string>? Context = null);
+	IReadOnlyList<string>? Context = null,
+	LineState? Line = null)
+{
+	/// <summary>Whether this workspace is a subtree line: workspaces stacked on it land into it, and it delivers to mainline.</summary>
+	public bool IsLine => Line is not null;
+
+	/// <summary>The kind the registry records: <c>line</c> for a subtree line, null for any other workspace.</summary>
+	public string? Kind => Line is null ? null : WorkspaceKind.Line;
+}
+
+/// <summary>Kinds of workspaces the registry tells apart.</summary>
+public static class WorkspaceKind
+{
+	/// <summary>A subtree line (<see cref="LineState"/>).</summary>
+	public const string Line = "line";
+}
+
+/// <summary>
+/// What a subtree line holds beyond any workspace: <see cref="Seq"/> numbers the landings into it (1, 2, ...);
+/// <see cref="Pending"/> are the commits of those not delivered to mainline yet, oldest first - each the landed
+/// workspace's commit (its change id, intent and author) on the line tree after it, whose first parent is the line's
+/// commit before it; <see cref="DeliveredSeq"/> is the last line seq delivered, at <see cref="LastDelivery"/> as mainline
+/// seq <see cref="LastDeliveryMainSeq"/>; <see cref="LastError"/> says why the last delivery failed, if it did.
+/// </summary>
+public sealed record LineState(
+	long Seq,
+	IReadOnlyList<ObjectId> Pending,
+	long DeliveredSeq = 0,
+	DateTimeOffset? LastDelivery = null,
+	long? LastDeliveryMainSeq = null,
+	string? LastError = null)
+{
+	public static readonly LineState New = new(0, []);
+
+	/// <summary>The first line seq not delivered yet.</summary>
+	public long FirstPendingSeq => DeliveredSeq + 1;
+}
 
 /// <summary>An agentic run working in a workspace.</summary>
 public sealed record RunRecord(

@@ -123,6 +123,12 @@ internal sealed class Monorepo : IDisposable
 
 	public ILanding Landing { get; }
 
+	/// <summary>Delivers lines to mainline: the server's on a clone, in-process in a local monorepo.</summary>
+	public ILineDelivery Delivery => (ILineDelivery)Landing;
+
+	/// <summary>The subtree lines of this monorepo.</summary>
+	public LineService Lines => new(Repo);
+
 	public LandingService? LocalLanding { get; }
 
 	/// <summary>The live conflict overview: the server's on a clone, reconciled on read in a local monorepo.</summary>

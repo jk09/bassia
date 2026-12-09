@@ -45,7 +45,13 @@ public sealed class WorkspaceService(Repository repo)
 			baseId = parentState.Record.Working;
 			baseSeq = parentState.Record.BaseSeq;
 			parent = parentState.Id;
-			// A stacked workspace contains what its parent contains, unless it was given its own context-spec.
+			// A stacked workspace contains what its parent contains, unless it was given its own context-spec; on a line, it
+			// may only narrow what the line can change.
+			if (context is not null && parentState.Record.IsLine)
+			{
+				await new LineService(repo).CheckMemberContextAsync(parentState, context, ct);
+			}
+
 			context ??= ContextSpec.Of(parentState.Record.Context);
 		}
 
@@ -113,7 +119,7 @@ public sealed class WorkspaceService(Repository repo)
 			return (current.Record with { Context = context.ToStored() }, $"context: {context}");
 		}, agent, null, ct);
 
-	/// <summary>The paths the working commit changed against the base that <paramref name="context"/> leaves out.</summary>
+	/// <summary>The paths the working commit changed against the base that <paramref name="context"/> leaves out or makes read-only.</summary>
 	public async Task<IReadOnlyList<string>> OutsideContextAsync(ObjectId working, ObjectId baseCommit, ContextSpec context, CancellationToken ct = default)
 	{
 		if (context.IsAll)
@@ -123,7 +129,7 @@ public sealed class WorkspaceService(Repository repo)
 
 		var tree = (await repo.Objects.ReadCommitAsync(working, ct)).Tree;
 		var baseTree = (await repo.Objects.ReadCommitAsync(baseCommit, ct)).Tree;
-		return (await repo.Trees.DiffAsync(baseTree, tree, "", ct)).Select(change => change.Path).Where(path => !context.Contains(path)).ToList();
+		return (await repo.Trees.DiffAsync(baseTree, tree, "", ct)).Select(change => change.Path).Where(path => !context.IsWritable(path)).ToList();
 	}
 
 	private async Task CheckContainsChangesAsync(string name, ObjectId working, ObjectId baseCommit, ContextSpec context, CancellationToken ct)
@@ -131,8 +137,8 @@ public sealed class WorkspaceService(Repository repo)
 		var outside = await OutsideContextAsync(working, baseCommit, context, ct);
 		if (outside.Count > 0)
 		{
-			throw new ContextBoundaryException(outside, $"The context-spec '{context}' leaves out {outside.Count} path(s) workspace '{name}' changed: " +
-				$"{ContextBoundaryException.List(outside)}. Keep them in context, or undo those changes first.");
+			throw new ContextBoundaryException(outside, $"The context-spec '{context}' leaves out (or makes read-only) {outside.Count} path(s) workspace '{name}' changed: " +
+				$"{ContextBoundaryException.List(outside)}. Keep them in context and writable, or undo those changes first.");
 		}
 	}
 
