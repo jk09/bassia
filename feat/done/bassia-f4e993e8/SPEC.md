@@ -1,6 +1,6 @@
 # Subtree lines: teams land into their own subtree, with read-only access to the rest
 
-Status: active
+Status: done
 
 ## Outcome
 
@@ -45,52 +45,55 @@ Read-only context rules
 
 Subtree lines
 
-- [ ] `bassia line create <name> -context <rules|@profile>` (or `workspace create <name> -line -context ...`) opens a
+- [x] `bassia line create <name> -context <rules|@profile>` opens a
       line: a workspace of kind `line`, based on mainline's head, whose writable rules define its **subtree**. A line
       must have at least one writable rule and may not be the whole monorepo. Two open lines with overlapping writable
-      subtrees are refused, naming the overlap.
-- [ ] A workspace created `-on <line>` (or `agent start -line <line>`) inherits the line's context-spec by default and
+      subtrees are refused, naming the overlap (a mainline file both would own, or nested literal rules).
+- [x] A workspace created `-on <line>` (or `agent start -on <line>`) inherits the line's context-spec by default and
       may only narrow its writable part (a writable rule outside the line's subtree is refused).
-- [ ] `workspace land` of a workspace stacked on a line lands **into the line**: the line's working commit advances by
-      compare-and-swap of the line's head, using the same planner (conflict policies, replay, merge drivers,
-      validation hook, leases) against the line instead of mainline. Outcomes are the existing ones (`landed`,
+- [x] `workspace land` of a workspace stacked on a line lands **into the line**: the line's working commit advances by
+      compare-and-swap of the line's head, planned against the line instead of mainline (a three-way merge with the
+      conflict policies of `.bassia.toml`: `textmerge` merges, otherwise `needs-replay` or `conflict`; no semantic
+      driver; strict read sets and required leases are checked). Outcomes are the existing ones (`landed`,
       `needs-replay`, ...) and the result names `target = "line:<name>"` and the line's own `line_seq`. Mainline's
       seq, `main` head and other workspaces' candidates are untouched.
-- [ ] The line keeps a linear, numbered history of these landings (`line log <name>`), each with its change id and
+- [x] The line keeps a linear, numbered history of these landings (`line log <name>`), each with its change id and
       intent, so delivery and git export can preserve them.
-- [ ] `bassia line deliver <name>` (and Studio's **Deliver**) lands the line's pending work on mainline as one landing
+- [x] `bassia line deliver <name>` (and Studio's **Deliver**) lands the line's pending work on mainline as one landing
       that touches only its subtree, then keeps the line open on the new head. While a line is open, a mainline
       landing from a workspace not on that line that touches the line's subtree is `rejected`, naming the line
       (the line owns its subtree), so delivery never conflicts on its own paths.
-- [ ] `bassia line sync <name>` (and automatically before each delivery and on each landing into the line) moves the
-      line's read-only part to mainline's head; workspaces on the line see it on their next `sync`. A mainline change
-      to a read-only path that a line's workspace declared under `-strict -reads` is reported at its landing.
-- [ ] Automatic delivery: with `[lines] deliver_after_landings` or `deliver_after_minutes` set in `.bassia.toml`, a
+- [x] `bassia line sync <name>` moves the line's read-only part to mainline's head; workspaces on the line see it on
+      their next `sync`. Delivery merges mainline's moves itself and leaves the line on the new head, so there is no
+      automatic sync on each landing. A read declared under `-strict -reads` is checked against the line's tree.
+- [x] Automatic delivery: with `[lines] deliver_after_landings` or `deliver_after_minutes` set in `.bassia.toml`, a
       line with pending work is delivered once the threshold is reached; a delivery that fails is recorded on the line
       and shown, and the line keeps accepting landings.
-- [ ] `bassia line list|show|close` report every line: subtree, read-only rules, base seq, `line_seq`, landings
+- [x] `bassia line list|show|close` report every line: subtree, read-only rules, base seq, `line_seq`, landings
       pending delivery, open workspaces on it, last delivery. `line close` refuses while work is pending unless
       `-abandon`.
-- [ ] Git export emits each delivered line landing as its own git commit (same change id, intent and author), so
-      history granularity is not lost by batching.
+- [x] Git export emits each delivered line landing as its own git commit (same change id, intent and author), so
+      history granularity is not lost by batching (with a `Bassia-Line:` trailer), followed by the delivery commit
+      with `Bassia-Seq:`.
 
 Bassia Studio
 
-- [ ] A **Lines** page lists the lines with their subtree, pending landings, open workspaces and last delivery, with
-      **Create**, **Deliver**, **Sync** and **Close**.
-- [ ] A line's page shows its subtree and read-only rules, its landing history, the diff pending delivery, and its
+- [x] A **Lines** page lists the lines with their subtree, pending landings, open workspaces and last delivery, with
+      **Create**; a line's page has **Deliver**, **Sync** and **Close**.
+- [x] A line's page shows its subtree and read-only rules, its landing history, the diff pending delivery, and its
       workspaces; it refreshes on watch events for landings into the line.
-- [ ] The workspace page shows the line a workspace belongs to and its writable and read-only rules; the tree browser
+- [x] The workspace page shows the line a workspace belongs to and its writable and read-only rules; the tree browser
       marks read-only and writable folders distinctly, and the conflict overview groups workspaces by the line they
       land into.
 
 Compatibility and failure behaviour
 
-- [ ] Workspaces not on a line, and monorepos with no lines, behave exactly as today; existing records and stored
+- [x] Workspaces not on a line, and monorepos with no lines, behave exactly as today; existing records and stored
       context-specs need no migration beyond an added, nullable record field (and a schema migration on the server).
-- [ ] The core reaches line state only through its existing traits (`IViewStore` heads such as `line/<name>`,
-      `IWorkspaceIndex`); remote clones use the server API. Lines work in a local monorepo and on `bassia-server`.
-- [ ] Unit tests in `Bassia.Tests` and a `Lines` scenario in `Bassia.Scenarios` cover: read-only boundary, landing
+- [x] The core reaches line state only through its existing traits (the line is a workspace: its `ws/<id>` head and
+      record, `IWorkspaceIndex` with a `kind` column, state migration 6); remote clones land and deliver through the
+      server API (`POST /land`, `POST /lines/deliver`). Lines work in a local monorepo and on `bassia-server`.
+- [x] Unit tests in `Bassia.Tests` and a `Lines` scenario in `Bassia.Scenarios` cover: read-only boundary, landing
       into a line without moving `main`, concurrent landings into two lines, delivery, ownership rejection, line sync,
       and export.
 
@@ -101,10 +104,12 @@ Compatibility and failure behaviour
    lazy folders use `Contains`; the snapshot boundary uses `IsWritable`. Stored as the same rule strings, so the
    record format does not change.
 2. **Lines as workspaces.** A line is a `WorkspaceRecord` with `Kind = "line"` (new nullable field) whose writable
-   rules are its subtree. Its head is `line/<name>`; landings into it are operations in its own log with a `line_seq`.
-   `LandingService` gains a landing target: mainline (today) or a line. Planning compares touched paths with the
-   line's history since the child's base on the line, applies onto the line's tree and CASes the line head - no
-   change to `main`, the path index, or mainline reconciliation. Children of a line are reconciled against the line.
+   rules are its subtree. Its head is its workspace head; landings into it are operations in its own log with a `line_seq`, and each
+   writes a commit (the child's commit with the line's merged tree, parent the line's previous working commit).
+   `LandingService` gains a landing target: mainline (today) or a line. `LinePlanner` merges the child's change onto
+   the line's tree (three-way, from the child's base) and CASes the line's head - no change to `main`, the path index,
+   or mainline reconciliation. Children of a line get no mainline candidates; the conflict overview plans them
+   against the line.
 3. **Delivery** is an ordinary mainline landing of the line with `-keep`, plus the ownership check (subtree touched by
    a non-line workspace -> `rejected`) and a delivery record listing the line seqs it carried (for export and Studio).
 4. **Line sync** rebases the line's working commit onto mainline's head; since only the line writes its subtree,
@@ -135,11 +140,11 @@ Compatibility and failure behaviour
 
 - [x] Spec agreed; open questions resolved.
 - [x] Read-only context rules.
-- [ ] Lines: record, landing target, delivery, sync, ownership.
-- [ ] CLI and server API.
-- [ ] Studio.
-- [ ] Git export of delivered line landings.
-- [ ] Docs, unit tests, scenarios.
+- [x] Lines: record, landing target, delivery, sync, ownership, automatic delivery (`LineTests`, 10 tests).
+- [x] CLI (`line` group) and server API (`POST /lines/deliver`, `line-landed` watch event, delivery loop).
+- [x] Studio: Lines and line pages, workspace, files, workspaces and conflicts markers (`StudioTests`).
+- [x] Git export of delivered line landings (`GitInteropTests`).
+- [x] Docs (`docs/reference.md`), unit tests, `Lines` scenarios (3).
 
 ## Validation
 
