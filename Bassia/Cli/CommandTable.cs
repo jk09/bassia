@@ -135,6 +135,13 @@ internal static class CommandTable
 				[], ["bassia workspace conflicts", "bassia workspace conflicts -human"], WorkspaceCommands.ConflictsAsync,
 				Details: "Read from the server's reconciled candidates on a clone; a local monorepo reconciles stale workspaces when this is read. " +
 					"Outcomes are those of 'workspace check'; an overlap is a path two or more open workspaces change, so whichever lands second meets the first."),
+			Cmd("overlaps", "Every open line's and workspace's context-spec, what each may write and read, and where they overlap on mainline's files.",
+				[Value("path", "path", "Also say which lines and workspaces may write or read this path.")],
+				["bassia workspace overlaps", "bassia workspace overlaps -path api/server.cs", "bassia workspace overlaps -human"], WorkspaceCommands.OverlapsAsync,
+				Details: "Overlap kinds, worst first: 'lines' (two lines own the same files), 'blocked' (a workspace not on a line may write files the line " +
+					"owns, so mainline rejects its landing there), 'write' (both may write: their landings may conflict), 'read' (one writes what the other " +
+					"only reads). A workspace and the line or workspace it is stacked on are not an overlap; workspaces whose spec is the whole monorepo are " +
+					"listed but not paired."),
 			Cmd("show", "One workspace in full: its record, run and last landing, and a summary of its changes.", [WorkspaceSwitch()],
 				["bassia workspace show fix-login"], WorkspaceCommands.ShowAsync, Positional: "workspace"),
 			Cmd("status", "Snapshot a workspace and list what it changed against its base, conflicts included.", [WorkspaceSwitch()],

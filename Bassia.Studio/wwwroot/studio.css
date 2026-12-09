@@ -115,3 +115,7 @@ pre.output { max-height: 480px; overflow: auto; }
 .access-outside { color: var(--muted, #888); }
 .access-partial { color: var(--accent); border: 1px dashed var(--line); }
 .st-line { background: var(--hunk); color: var(--accent); }
+.overlap-lines, .overlap-blocked { background: var(--del); color: var(--del-text); }
+.overlap-write { background: var(--hunk); color: var(--accent); }
+.overlap-read { color: var(--muted); border: 1px dashed var(--line); }
+.overlaps .small { font-size: 0.8em; color: var(--muted); }

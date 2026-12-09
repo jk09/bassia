@@ -161,7 +161,7 @@ The commands removed with the component graph (`component`, `graph`, `tag`, `bra
 | --- | --- |
 | Monorepo | `init [-path <dir>] [-postgres <connection>]`, `clone -from <url> [-path <dir>] [-token <t>] [-postgres <connection>]`, `status`, `version`, `help` |
 | Configuration | `config list`, `config get -key <k>`, `config set -key <k> -value <v>`, `config unset -key <k>` |
-| Workspaces | `workspace create <name> [-path <dir>] [-on <workspace>] [-intent <text>] [-context <rules>] [-materialize full\|lazy]`, `workspace clone -from <w> -name <n> [-context <rules>] [-materialize ...]`, `workspace checkout <w> [-materialize ...]`, `workspace context [<w>] [-set\|-add\|-remove <rules>]`, `workspace mount [<w>]`, `workspace unmount [<w>]`, `workspace list [-all [-limit <n>]]`, `workspace conflicts`, `workspace show`, `workspace status`, `workspace diff [-patch] [-path <p>]`, `workspace snapshot`, `workspace describe -intent <text>`, `workspace check [-strict -reads <p>,...] [-lease-token <id:token>,...]`, `workspace land [-keep] [-strict -reads ...] [-lease-token ...]`, `workspace sync`, `workspace undo`, `workspace restore -op <op>`, `workspace log [-limit <n>]`, `workspace close [-abandon] [-remove]` |
+| Workspaces | `workspace create <name> [-path <dir>] [-on <workspace>] [-intent <text>] [-context <rules>] [-materialize full\|lazy]`, `workspace clone -from <w> -name <n> [-context <rules>] [-materialize ...]`, `workspace checkout <w> [-materialize ...]`, `workspace context [<w>] [-set\|-add\|-remove <rules>]`, `workspace mount [<w>]`, `workspace unmount [<w>]`, `workspace list [-all [-limit <n>]]`, `workspace conflicts`, `workspace overlaps [-path <p>]`, `workspace show`, `workspace status`, `workspace diff [-patch] [-path <p>]`, `workspace snapshot`, `workspace describe -intent <text>`, `workspace check [-strict -reads <p>,...] [-lease-token <id:token>,...]`, `workspace land [-keep] [-strict -reads ...] [-lease-token ...]`, `workspace sync`, `workspace undo`, `workspace restore -op <op>`, `workspace log [-limit <n>]`, `workspace close [-abandon] [-remove]` |
 | Lines | `line create <name> -context <rules> [-intent <text>]`, `line list`, `line show <line>`, `line log <line> [-limit <n>]`, `line deliver <line> [-check] [-lease-token <id:token>,...]`, `line sync <line>`, `line close <line> [-abandon]` |
 | Mainline | `mainline log [-limit <n>] [-path <p>]`, `mainline show [-seq <n>] [-patch]`, `mainline ls [<path>] [-seq <n>]`, `mainline cat <path> [-seq <n>]`, `mainline changed -since <seq> [-prefix <p>]`, `mainline restore -seq <n>` |
 | Leases | `lease list [-prefix <p>]`, `lease acquire <prefix> [-workspace <w>] [-mode exclusive\|intent] [-ttl <s>] [-wait <s>]`, `lease renew -id <id> -token <n>`, `lease release -id <id> -token <n>` |
@@ -458,6 +458,13 @@ bassia line deliver api                                                       # 
   next `workspace sync`. Delivery does this as well.
 - **Closing.** `line close <line>` closes it and opens its subtree to every workspace again; it is refused while
   landings wait for delivery, unless `-abandon`, which drops them.
+- **Who owns what.** `bassia workspace overlaps` (and Studio's **Contexts** page) lists every open line's and
+  workspace's context-spec - writable and read-only rules, how many of mainline's files each may write and read - and
+  where the specs overlap on mainline's files, worst first: `lines` (two lines own the same files), `blocked` (a
+  workspace not on a line may write files the line owns, so mainline rejects its landing there), `write` (both may
+  write: their landings may conflict) and `read` (one writes what the other only reads), with counts and example paths.
+  A workspace and the line or workspace it is stacked on are not an overlap; workspaces whose spec is the whole
+  monorepo are counted but not paired. `-path <p>` also says who may write and who may only read that path.
 - `line list`, `line show` and `line log` report what a line owns and reads, its line seq, its base, the pending
   landings, the workspaces on it and its last delivery. A server publishes `line-landed` on its change stream for every
   landing into a line.
@@ -735,6 +742,9 @@ Delivered in slices (feature record `bassia-681e8902`):
   delivery. A workspace on a line has **Land into line** and shows the line as its base; the context row of a workspace
   marks writable and read-only rules, the file browser shows each path's access (writable, read-only, partial,
   outside) and refuses saves to read-only files, and Workspaces and Conflicts mark lines and group workspaces by line.
+- **Contexts**: every open line's and workspace's context-spec (writable and read-only rules, the files each covers),
+  the overlaps between them with their kind (`lines`, `blocked`, `write`, `read`), counts and example paths, and a
+  path lookup: who may write and who may only read a path. The same as `bassia workspace overlaps`.
 
 - **Agentic runs**: every run (those started here and those recorded on workspaces by the CLI); **New run** with a
   prompt or a command, in a new workspace (on mainline or stacked) or an existing one, with leases, a context-spec and

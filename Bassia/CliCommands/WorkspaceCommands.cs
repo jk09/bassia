@@ -244,6 +244,65 @@ internal static class WorkspaceCommands
 			$"{overview.Blocked} blocked; {overview.Overlaps.Count} path(s) changed by more than one.", data);
 	}
 
+	public static async Task<int> OverlapsAsync(Invocation invocation)
+	{
+		using var monorepo = Monorepo.Current();
+		var overview = await new ContextOverview(monorepo.Repo).ComputeAsync();
+		static string Name(ContextEntry entry) => entry.State.Name;
+		var data = new Dictionary<string, object?>
+		{
+			["main_seq"] = overview.Seq,
+			["files"] = overview.Files,
+			["whole_monorepo"] = overview.Unnarrowed,
+			["table"] = Table(["KIND", "A", "B", "BOTH WRITE", "A WRITES, B READS", "B WRITES, A READS", "EXAMPLES"], overview.Overlaps.Select(overlap => (IReadOnlyList<string>)
+			[
+				overlap.Kind, Name(overlap.A), Name(overlap.B), overlap.BothWrite.ToString(), overlap.AWritesBReads.ToString(), overlap.BWritesAReads.ToString(),
+				string.Join(", ", overlap.BothWriteExamples.Concat(overlap.AWritesBReadsExamples).Concat(overlap.BWritesAReadsExamples).Distinct().Take(ContextOverview.Examples))
+			])),
+			["context"] = overview.Entries.Select(entry => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
+			{
+				["name"] = Name(entry),
+				["id"] = entry.State.Id,
+				["kind"] = entry.Kind,
+				["line"] = entry.Line?.Name,
+				["owner"] = entry.State.Record.Owner,
+				["context"] = entry.Spec.IsAll ? new List<string> { "all" } : entry.Spec.Patterns.ToList(),
+				["writable"] = entry.Spec.IsAll ? new List<string> { "all" } : entry.Spec.WritablePatterns.ToList(),
+				["read_only"] = entry.Spec.ReadOnlyPatterns.ToList(),
+				["writable_files"] = entry.WritableFiles,
+				["read_only_files"] = entry.ReadOnlyFiles
+			}).ToList(),
+			["overlap"] = overview.Overlaps.Select(overlap => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
+			{
+				["kind"] = overlap.Kind,
+				["a"] = Name(overlap.A),
+				["b"] = Name(overlap.B),
+				["both_write"] = overlap.BothWrite,
+				["both_write_examples"] = overlap.BothWriteExamples.ToList(),
+				["a_writes_b_reads"] = overlap.AWritesBReads,
+				["a_writes_b_reads_examples"] = overlap.AWritesBReadsExamples.ToList(),
+				["b_writes_a_reads"] = overlap.BWritesAReads,
+				["b_writes_a_reads_examples"] = overlap.BWritesAReadsExamples.ToList()
+			}).ToList()
+		};
+		var message = $"{overview.Entries.Count} open line(s) and workspace(s) over {overview.Files} file(s) of mainline seq {overview.Seq}: " +
+			$"{overview.Overlaps.Count} overlap(s)" + (overview.Unnarrowed > 0 ? $"; {overview.Unnarrowed} hold the whole monorepo and are not paired." : ".");
+		if (invocation.Get("path") is { Length: > 0 } path)
+		{
+			var access = overview.Lookup(path);
+			data["path"] = path;
+			data["access"] = access.Select(a => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
+			{
+				["name"] = Name(a.Entry),
+				["kind"] = a.Entry.Kind,
+				["access"] = a.Access
+			}).ToList();
+			message += $" {path}: {access.Count(a => a.Access == "write")} may write it, {access.Count(a => a.Access == "read")} only read it.";
+		}
+
+		return Ok(invocation, message, data);
+	}
+
 	public static async Task<int> ShowAsync(Invocation invocation)
 	{
 		using var monorepo = Monorepo.Current();
