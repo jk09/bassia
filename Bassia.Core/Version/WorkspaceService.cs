@@ -45,7 +45,13 @@ public sealed class WorkspaceService(Repository repo)
 			baseId = parentState.Record.Working;
 			baseSeq = parentState.Record.BaseSeq;
 			parent = parentState.Id;
-			// A stacked workspace contains what its parent contains, unless it was given its own context-spec.
+			// A stacked workspace contains what its parent contains, unless it was given its own context-spec; on a line, it
+			// may only narrow what the line can change.
+			if (context is not null && parentState.Record.IsLine)
+			{
+				await new LineService(repo).CheckMemberContextAsync(parentState, context, ct);
+			}
+
 			context ??= ContextSpec.Of(parentState.Record.Context);
 		}
 

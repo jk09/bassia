@@ -109,6 +109,7 @@ internal sealed class ServerApp : IAsyncDisposable
 		Landing.Landed += landed => Reconciling.Landed(landed.Seq, landed.Workspace);
 		Landing.Reconciler.Reconciled += candidate =>
 			Publish(new Api.WatchEvent("reconciled", candidate.MainSeq, null, candidate.Workspace, candidate.Time));
+		Landing.LineLanded += landed => Publish(new Api.WatchEvent("line-landed", landed.LineSeq, null, landed.Line, landed.Time));
 	}
 
 	private static readonly TimeSpan UrlLifetime = TimeSpan.FromMinutes(30);
@@ -176,6 +177,7 @@ internal sealed class ServerApp : IAsyncDisposable
 		await State.ListeningAsync(stopping.Token);
 		Reconciling.Start();
 		backfill = Task.Run(BackfillAsync);
+		deliveries = Task.Run(DeliverLinesAsync);
 		var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
 		builder.Logging.ClearProviders();
 		builder.WebHost.UseUrls(options.Url);
@@ -221,6 +223,42 @@ internal sealed class ServerApp : IAsyncDisposable
 	public Task WaitForShutdownAsync() => app!.WaitForShutdownAsync();
 
 	private Task? backfill;
+
+	private Task? deliveries;
+
+	/// <summary>How often the server looks for lines that <c>.bassia.toml</c>'s <c>[lines]</c> thresholds call due.</summary>
+	internal TimeSpan DeliverLinesEvery { get; set; } = TimeSpan.FromMinutes(1);
+
+	/// <summary>
+	/// Delivers due lines in the background (<c>deliver_after_minutes</c>; <c>deliver_after_landings</c> is also checked at
+	/// each landing into a line). With several nodes, one looks at a time.
+	/// </summary>
+	private async Task DeliverLinesAsync()
+	{
+		while (!stopping.IsCancellationRequested)
+		{
+			try
+			{
+				await Task.Delay(DeliverLinesEvery, stopping.Token);
+				await using var claim = await State.TryLockAsync("lines/deliver", stopping.Token);
+				if (claim is not null)
+				{
+					foreach (var result in await Landing.DeliverDueAsync(ct: stopping.Token))
+					{
+						Console.Error.WriteLine($"bassia-server: {result.Message}");
+					}
+				}
+			}
+			catch (OperationCanceledException)
+			{
+				return;
+			}
+			catch (Exception ex)
+			{
+				Console.Error.WriteLine($"bassia-server: delivering due lines failed: {ex.Message}");
+			}
+		}
+	}
 	private readonly CancellationTokenSource stopping = new();
 
 	/// <summary>The mainline index's backfill, when the server started one (tests wait for it).</summary>
@@ -959,6 +997,28 @@ internal sealed class ServerApp : IAsyncDisposable
 			return Json(result);
 		});
 
+		// Deliver a subtree line to mainline (bassia-f4e993e8): its owner or an admin, recorded under the caller.
+		api.MapPost("/lines/deliver", async (HttpRequest request) =>
+		{
+			var body = await BodyAsync<Api.DeliverRequest>(request);
+			var caller = Principal.Of(request.HttpContext);
+			var agent = body.Agent;
+			if (caller.Enforced)
+			{
+				var line = await WorkspaceSummaryAsync(body.Line);
+				if (await RefuseWorkspaceAsync(caller, line?.Id ?? body.Line, body.DryRun ? "check" : "deliver") is { } refused)
+				{
+					return refused;
+				}
+
+				agent = caller.User;
+			}
+
+			var result = await Landing.DeliverAsync(body.Line, agent, body.DryRun, body.Leases);
+			Landings.Add(1, new KeyValuePair<string, object?>("outcome", result.Outcome), new KeyValuePair<string, object?>("reconciled", result.Reconciled));
+			return Json(result);
+		});
+
 		// The live conflict overview: every open workspace reconciled with mainline, their overlaps and the hot paths.
 		api.MapGet("/conflicts", async () => Json(await Landing.Reconciler.OverviewAsync()));
 
@@ -1320,6 +1380,11 @@ internal sealed class ServerApp : IAsyncDisposable
 		}
 
 		await stopping.CancelAsync();
+		if (deliveries is not null)
+		{
+			await deliveries;
+		}
+
 		nodes?.Dispose();
 		revocations?.Dispose();
 		if (backfill is not null)

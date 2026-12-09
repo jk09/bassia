@@ -30,9 +30,17 @@ internal static class WorkspaceCommands
 			lazy: monorepo.IsLazy(invocation.Get("materialize")));
 		var data = await WorkspaceAsync(monorepo.Repo, state);
 		var files = Materialization(local, data);
+		var onLine = state.Record.Parent is { } parent && await monorepo.Repo.FindWorkspaceAsync(parent) is { Record.IsLine: true };
+		if (onLine)
+		{
+			data["line"] = invocation.Get("on");
+		}
+
 		return Ok(invocation, (state.Record.Parent is null
 			? $"Created workspace '{name}' on mainline seq {state.Record.BaseSeq} in '{local.Root}'. Edit there; 'bassia workspace check' tells whether it can land."
-			: $"Created workspace '{name}' stacked on '{invocation.Get("on")}' in '{local.Root}'. It lands after the workspace it is stacked on.") + files, data);
+			: onLine
+				? $"Created workspace '{name}' on line '{invocation.Get("on")}' in '{local.Root}'. It lands into the line ('bassia line deliver' takes the line's work to mainline)."
+				: $"Created workspace '{name}' stacked on '{invocation.Get("on")}' in '{local.Root}'. It lands after the workspace it is stacked on.") + files, data);
 	}
 
 	public static async Task<int> CloneAsync(Invocation invocation)
@@ -359,7 +367,7 @@ internal static class WorkspaceCommands
 	private static LandRequest Request(Invocation invocation, WorkspaceState state, bool dryRun) =>
 		new(state.Id, invocation.Has("strict"), invocation.List("reads"), LeaseTokens(invocation), invocation.Has("keep"), dryRun);
 
-	private static IReadOnlyList<LeaseToken> LeaseTokens(Invocation invocation) => invocation.List("lease-token").Select(item =>
+	internal static IReadOnlyList<LeaseToken> LeaseTokens(Invocation invocation) => invocation.List("lease-token").Select(item =>
 	{
 		var parts = item.Split(':');
 		return parts.Length == 2 && long.TryParse(parts[1], out var token) ? new LeaseToken(parts[0], token) : throw invocation.Usage($"'{item}' is not <lease-id>:<token>.");

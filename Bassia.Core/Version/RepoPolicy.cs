@@ -52,6 +52,10 @@ public static class LeaseEnforcement
 /// default = ["*", "docs/"]
 /// [context.profiles]                        # named rule sets: bassia workspace create -context @api
 /// api = ["*", "api/", "libs/shared/", "!api/testdata/"]
+///
+/// [lines]                                   # automatic delivery of subtree lines to mainline; off by default
+/// deliver_after_landings = 10               # once a line holds this many undelivered landings
+/// deliver_after_minutes = 60                # once its oldest undelivered landing is this old
 /// </code>
 /// </summary>
 public sealed class RepoPolicy
@@ -85,6 +89,12 @@ public sealed class RepoPolicy
 	/// read (landings keep working), and resolving a workspace's default context says to rename it to <c>[context]</c>.
 	/// </summary>
 	public bool HasLoadTable { get; init; }
+
+	/// <summary>Deliver a line automatically once it holds this many undelivered landings; 0: never by count.</summary>
+	public int LineDeliverAfterLandings { get; init; }
+
+	/// <summary>Deliver a line automatically once its oldest undelivered landing is this many minutes old; 0: never by age.</summary>
+	public double LineDeliverAfterMinutes { get; init; }
 
 	public string PolicyFor(string path) =>
 		ConflictRules.FirstOrDefault(rule => rule.Glob.IsMatch(path)).Policy ?? DefaultConflictPolicy;
@@ -126,6 +136,7 @@ public sealed class RepoPolicy
 		var ignore = table.TryGetValue("ignore", out var i) ? i as TomlTable : null;
 		var textmerge = table.TryGetValue("textmerge", out var t) ? t as TomlTable : null;
 		var context = table.TryGetValue("context", out var co) ? co as TomlTable : null;
+		var lines = table.TryGetValue("lines", out var li) ? li as TomlTable : null;
 		var profiles = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
 		if (context?.TryGetValue("profiles", out var pr) == true && pr is TomlTable profileTable)
 		{
@@ -140,6 +151,8 @@ public sealed class RepoPolicy
 			ContextDefault = context is null ? [] : Strings(context, "default").ToList(),
 			ContextProfiles = profiles,
 			HasLoadTable = table.ContainsKey("load"),
+			LineDeliverAfterLandings = lines?.TryGetValue("deliver_after_landings", out var dl) == true ? Math.Max(0, Convert.ToInt32(dl)) : 0,
+			LineDeliverAfterMinutes = lines?.TryGetValue("deliver_after_minutes", out var dm) == true ? Math.Max(0, Convert.ToDouble(dm)) : 0,
 			DefaultConflictPolicy = defaultPolicy,
 			ConflictRules = rules,
 			LeaseRequired = leases is null ? [] : Strings(leases, "required").Select(PathNames.Prefix).ToList(),

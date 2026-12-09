@@ -177,6 +177,38 @@ internal static class CommandTable
 				["bassia workspace close spike -abandon -remove"], WorkspaceCommands.CloseAsync, Positional: "workspace"),
 		]),
 
+		// ----- lines (bassia-f4e993e8) -----
+		Group("line", "Subtree lines: a team lands into its own subtree, with read-only access to the rest, and delivers to mainline in batches.",
+		[
+			Cmd("create", "Open a line over a subtree: the writable rules of its context-spec are what it owns; '~' rules are read-only.",
+				[Value("name", "name", "The line's name.", Required: true),
+					List("context", "rule,...", "The line's context-spec: writable rules (its subtree, e.g. api/) and read-only ones (~*, ~libs/), or @profile.", Required: true),
+					Value("intent", "text", "What the line is for.")],
+				["bassia line create api -context \"api/,~*,~libs/shared/\"", "bassia line create web -context @web"],
+				LineCommands.CreateAsync, Positional: "name",
+				Details: "Lines own disjoint subtrees. While a line is open, mainline refuses landings from elsewhere that touch its subtree. Workspaces and " +
+					"agentic runs on the line ('workspace create <n> -on <line>', 'agent start -on <line>') inherit its context-spec, may only narrow what it " +
+					"can change, and land into it: the line's next line seq, without touching mainline."),
+			Cmd("list", "The open lines: what they own and read, their line seq, landings waiting for delivery and workspaces on them.", [],
+				["bassia line list", "bassia line list -human"], LineCommands.ListAsync),
+			Cmd("show", "One line in full: its record, subtree, pending landings and the open workspaces on it.",
+				[Value("line", "line", "The line.", Required: true)], ["bassia line show api"], LineCommands.ShowAsync, Positional: "line"),
+			Cmd("log", "The landings into a line, newest first, and whether each reached mainline.",
+				[Value("line", "line", "The line.", Required: true), Value("limit", "n", "At most this many (default 50).")],
+				["bassia line log api"], LineCommands.LogAsync, Positional: "line"),
+			Cmd("deliver", "Land a line's undelivered landings on mainline as one seq; the line stays open on the new head.",
+				[Value("line", "line", "The line.", Required: true), Flag("check", "Only say whether the delivery could land now."),
+					List("lease-token", "id:token,...", "Leases to present; required where .bassia.toml says lease_required.")],
+				["bassia line deliver api", "bassia line deliver api -check"], LineCommands.DeliverAsync, Positional: "line",
+				Details: "The mainline commit keeps each delivered landing as a further parent, so 'bassia export' writes one git commit per landing. " +
+					".bassia.toml [lines] deliver_after_landings and deliver_after_minutes deliver lines automatically."),
+			Cmd("sync", "Move a line's read-only part to mainline's head; workspaces on it see that on their next 'workspace sync'.",
+				[Value("line", "line", "The line.", Required: true)], ["bassia line sync api"], LineCommands.SyncAsync, Positional: "line"),
+			Cmd("close", "Close a line (refused while landings wait for delivery, unless -abandon); its subtree is open to every workspace again.",
+				[Value("line", "line", "The line.", Required: true), Flag("abandon", "Close it even with undelivered landings, which are dropped.")],
+				["bassia line close api", "bassia line close spike -abandon"], LineCommands.CloseAsync, Positional: "line"),
+		]),
+
 		// ----- mainline -----
 		Group("mainline", "Read mainline, the single trunk, and put an earlier seq back.",
 		[

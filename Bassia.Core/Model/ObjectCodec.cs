@@ -326,9 +326,11 @@ public static class ObjectCodec
 
 	private static void WriteWorkspace(CborWriter writer, WorkspaceRecord workspace)
 	{
-		// The context-spec is a 16th item only when set, so records without one keep their encoding (and object ids).
+		// The context-spec is a 16th item only when set, and a line's state a 17th (after a null context when there is
+		// none), so records without them keep their encoding (and object ids).
 		var context = workspace.Context is { Count: > 0 } rules ? rules : null;
-		writer.WriteStartArray(context is null ? 15 : 16);
+		var line = workspace.Line;
+		writer.WriteStartArray(line is not null ? 17 : context is null ? 15 : 16);
 		writer.WriteTextString(workspace.Id);
 		writer.WriteTextString(workspace.Name);
 		WriteText(writer, workspace.Parent);
@@ -421,6 +423,30 @@ public static class ObjectCodec
 
 			writer.WriteEndArray();
 		}
+		else if (line is not null)
+		{
+			writer.WriteNull();
+		}
+
+		if (line is not null)
+		{
+			writer.WriteStartArray(6);
+			writer.WriteInt64(line.Seq);
+			WriteIds(writer, line.Pending);
+			writer.WriteInt64(line.DeliveredSeq);
+			WriteOptionalTime(writer, line.LastDelivery);
+			if (line.LastDeliveryMainSeq is { } mainSeq)
+			{
+				writer.WriteInt64(mainSeq);
+			}
+			else
+			{
+				writer.WriteNull();
+			}
+
+			WriteText(writer, line.LastError);
+			writer.WriteEndArray();
+		}
 
 		writer.WriteEndArray();
 	}
@@ -492,7 +518,11 @@ public static class ObjectCodec
 		var replayOf = ReadText(reader);
 		var closed = ReadOptionalTime(reader);
 		List<string>? context = null;
-		if (reader.PeekState() != CborReaderState.EndArray)
+		if (reader.PeekState() == CborReaderState.Null)
+		{
+			reader.ReadNull();
+		}
+		else if (reader.PeekState() != CborReaderState.EndArray)
 		{
 			var count = reader.ReadStartArray() ?? throw new InvalidDataException("Indefinite array.");
 			context = new List<string>(count);
@@ -504,8 +534,22 @@ public static class ObjectCodec
 			reader.ReadEndArray();
 		}
 
+		LineState? line = null;
+		if (reader.PeekState() != CborReaderState.EndArray)
+		{
+			reader.ReadStartArray();
+			var lineSeq = reader.ReadInt64();
+			var pending = ReadIds(reader);
+			var delivered = reader.ReadInt64();
+			var lastDelivery = ReadOptionalTime(reader);
+			long? lastMainSeq = reader.PeekState() == CborReaderState.Null ? ReadNull<long>(reader) : reader.ReadInt64();
+			var lastError = ReadText(reader);
+			reader.ReadEndArray();
+			line = new LineState(lineSeq, pending, delivered, lastDelivery, lastMainSeq, lastError);
+		}
+
 		reader.ReadEndArray();
-		return new WorkspaceRecord(id, name, parent, baseCommit, baseSeq, working, status, created, owner, path, host, run, land, replayOf, closed, context);
+		return new WorkspaceRecord(id, name, parent, baseCommit, baseSeq, working, status, created, owner, path, host, run, land, replayOf, closed, context, line);
 	}
 
 	private static Candidate ReadCandidate(CborReader reader)

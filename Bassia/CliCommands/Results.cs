@@ -43,6 +43,12 @@ internal static class Results
 			["context"] = record.Context is { Count: > 0 } context ? context.ToList() : new List<string> { "all" },
 			["operations"] = state.Operation.Seq + 1
 		};
+		if (record.Line is { } line)
+		{
+			data["kind"] = WorkspaceKind.Line;
+			data["line"] = Line(line);
+		}
+
 		var spec = Core.Workspaces.ContextSpec.Of(record.Context);
 		if (spec.HasReadOnly)
 		{
@@ -86,9 +92,21 @@ internal static class Results
 		["last_line"] = run.LastLine
 	};
 
+	/// <summary>A line's own state: its seq, what waits for delivery, and its last delivery.</summary>
+	public static Dictionary<string, object?> Line(LineState line) => new()
+	{
+		["line_seq"] = line.Seq,
+		["pending"] = line.Pending.Count,
+		["delivered_seq"] = line.DeliveredSeq,
+		["last_delivery"] = Time(line.LastDelivery),
+		["last_delivery_seq"] = line.LastDeliveryMainSeq,
+		["last_error"] = line.LastError
+	};
+
 	public static Dictionary<string, object?> Land(LandResult result) => new()
 	{
 		["outcome"] = result.Outcome,
+		["target"] = result.Line is null ? "mainline" : $"line:{result.Line}",
 		["seq"] = result.Seq,
 		["commit"] = result.Commit?.Hex,
 		["main_seq"] = result.MainSeq,

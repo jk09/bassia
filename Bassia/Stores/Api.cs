@@ -98,6 +98,9 @@ public static class Api
 
 	public sealed record ReleaseRequest(string Id, long Token);
 
+	/// <summary>Deliver a subtree line's landings to mainline (<c>POST lines/deliver</c>).</summary>
+	public sealed record DeliverRequest(string Line, string? Agent, bool DryRun, IReadOnlyList<LeaseToken>? Leases);
+
 	public sealed record LandRequestDto(string Workspace, bool Strict, IReadOnlyList<string>? ReadSet, IReadOnlyList<LeaseToken>? Leases, bool Keep, bool DryRun, string? Agent)
 	{
 		public LandRequest ToRequest() => new(Workspace, Strict, ReadSet, Leases, Keep, DryRun, Agent);
