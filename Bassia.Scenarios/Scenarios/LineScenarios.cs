@@ -101,4 +101,29 @@ public sealed class LineScenarios(ITestOutputHelper output) : ScenarioTest(outpu
 		Assert.Equal("landed", (await other.OkAsync("workspace", "land", "outsider")).Str("outcome"));
 		Assert.Equal("not yours\n", await other.CatAsync("api/server.cs"));
 	}
+
+	[ScenarioFact]
+	public async Task TheOverlapsReport_ListsEverySpec_AndWhereTheyCollide()
+	{
+		var lead = await CloneAsync("lead");
+		await SeedAsync(lead);
+		await lead.OkAsync("line", "create", "api", "-context", "api/,~*,~libs/shared/");
+		await lead.OkAsync("workspace", "create", "outsider", "-context", "api/server.cs,web/");
+		await lead.OkAsync("workspace", "create", "libs-fix", "-context", "libs/");
+
+		var report = await lead.OkAsync("workspace", "overlaps", "-path", "libs/shared/util.cs");
+		var api = Assert.Single(report.Tables("context"), c => c.Str("name") == "api");
+		Assert.Equal("line", api.Str("kind"));
+		Assert.Equal(["api/"], api.Strings("writable"));
+		Assert.Equal(["~*", "~libs/shared/"], api.Strings("read_only"));
+		Assert.Equal(2L, api.Long("writable_files"));
+
+		var overlaps = report.Tables("overlap");
+		var blocked = Assert.Single(overlaps, o => o.Str("kind") == "blocked");
+		Assert.Equal(["api/server.cs"], blocked.Strings("both_write_examples"));
+		Assert.Contains(overlaps, o => o.Str("kind") == "read" && new[] { o.Str("a"), o.Str("b") }.Order().SequenceEqual(["api", "libs-fix"]));
+
+		var access = report.Tables("access");
+		Assert.Equal([("libs-fix", "write"), ("api", "read")], access.Select(a => (a.Str("name"), a.Str("access"))));
+	}
 }

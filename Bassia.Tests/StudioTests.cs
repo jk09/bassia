@@ -166,6 +166,26 @@ public sealed class StudioTests : IAsyncLifetime
 	}
 
 	[PostgresFact]
+	public async Task Contexts_ListsEverySpec_AndTheirOverlaps()
+	{
+		var lead = As("dave");
+		await lead.CreateLineAsync("src-team", ["src/", "~*"], "The greeter team");
+		var dev = As("erin");
+		await dev.CreateAsync("outsider", context: ["src/", "assets/"]);
+		await dev.CreateAsync("readme", context: ["*"]);
+
+		var page = await PageAsync("/contexts");
+		Assert.Contains("Overlaps", page);
+		Assert.Contains("src-team", page);
+		Assert.Contains("outsider", page);
+		Assert.Contains("overlap-blocked", page);
+		Assert.Contains("overlap-read", page);
+		Assert.Contains("access-read-only", page);
+		Assert.Contains("Who may touch a path", page);
+		Assert.Contains("Contexts", await PageAsync("/"));
+	}
+
+	[PostgresFact]
 	public async Task Depot_ListsFoldersAndShowsFileContentAtAnySeq()
 	{
 		var root = await PageAsync("/depot");

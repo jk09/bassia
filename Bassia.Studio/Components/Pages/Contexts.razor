@@ -1,0 +1,128 @@
+@page "/contexts"
+@inherits StudioPage
+
+<PageTitle>Contexts · Bassia Studio</PageTitle>
+<h1>Contexts</h1>
+<p class="muted">Every open line and workspace with its context-spec: what it may write, what it may only read (<code>~</code> rules), and
+	where specs overlap on mainline's files. Lines own their subtrees; a workspace off a line that may write the line's files is blocked there on mainline.</p>
+<Banner Notice="@Notice" Error="@Error" />
+@if (overview is { } o)
+{
+	<p>@o.Entries.Count open line(s) and workspace(s) over @o.Files file(s) of <a href="/log/@o.Seq">mainline seq @o.Seq</a>.
+		@if (o.Unnarrowed > 0) { <span class="muted">@o.Unnarrowed hold the whole monorepo and are not paired below.</span> }</p>
+
+	<h2>Overlaps</h2>
+	@if (o.Overlaps.Count == 0)
+	{
+		<p class="notice">No narrowed context-specs overlap.</p>
+	}
+	else
+	{
+		<table class="list overlaps">
+			<tr><th>Kind</th><th>A</th><th>B</th><th>Both write</th><th>A writes, B reads</th><th>B writes, A reads</th></tr>
+			@foreach (var overlap in o.Overlaps)
+			{
+				<tr>
+					<td><span class="st overlap-@overlap.Kind" title="@KindTitle(overlap.Kind)">@overlap.Kind</span></td>
+					<td>@Link(overlap.A)</td>
+					<td>@Link(overlap.B)</td>
+					<td>@Paths(overlap.BothWrite, overlap.BothWriteExamples)</td>
+					<td>@Paths(overlap.AWritesBReads, overlap.AWritesBReadsExamples)</td>
+					<td>@Paths(overlap.BWritesAReads, overlap.BWritesAReadsExamples)</td>
+				</tr>
+			}
+		</table>
+		<p class="muted"><b>lines</b>: two lines own the same files. <b>blocked</b>: a workspace not on a line may write files the line owns; mainline
+			rejects its landing there. <b>write</b>: both may write, so their landings may conflict. <b>read</b>: one writes what the other only reads.</p>
+	}
+
+	<h2>Who may touch a path</h2>
+	<div class="form compact">
+		<label>Path <input class="context" @bind="path" @bind:event="oninput" placeholder="api/server.cs" /></label>
+	</div>
+	@if (path.Trim().Length > 0)
+	{
+		var access = o.Lookup(path);
+		@if (access.Count == 0)
+		{
+			<p class="notice">No open line or workspace contains @path.</p>
+		}
+		else
+		{
+			<table class="list">
+				<tr><th>Access</th><th>Line or workspace</th><th>Context-spec</th></tr>
+				@foreach (var a in access)
+				{
+					<tr>
+						<td><span class="access access-@(a.Access == "write" ? "writable" : "read-only")">@(a.Access == "write" ? "writable" : "read-only")</span></td>
+						<td>@Link(a.Entry)</td>
+						<td class="id">@a.Entry.Spec</td>
+					</tr>
+				}
+			</table>
+		}
+	}
+
+	<h2>Context-specs</h2>
+	<table class="list contexts">
+		<tr><th>Line or workspace</th><th>On line</th><th>Writable</th><th>Read-only</th><th>Files writable</th><th>Files read-only</th><th>Owner</th></tr>
+		@foreach (var entry in o.Entries.OrderBy(e => e.State.Record.IsLine ? 0 : 1).ThenBy(e => e.Line?.Name ?? e.State.Name, StringComparer.Ordinal).ThenBy(e => e.State.Name, StringComparer.Ordinal))
+		{
+			<tr>
+				<td>@Link(entry)</td>
+				<td>@if (entry.Line is { } line) { <a href="/lines/@Format.Q(line.Id)">@line.Name</a> } else { <span class="muted">-</span> }</td>
+				<td class="id">@if (entry.Spec.IsAll) { <span class="muted">whole monorepo</span> } else { @foreach (var rule in entry.Spec.WritablePatterns) { <span class="access access-writable">@rule</span> <text> </text> } }</td>
+				<td class="id">@foreach (var rule in entry.Spec.ReadOnlyPatterns) { <span class="access access-read-only">@rule</span> <text> </text> }</td>
+				<td>@entry.WritableFiles</td>
+				<td>@entry.ReadOnlyFiles</td>
+				<td>@entry.State.Record.Owner</td>
+			</tr>
+		}
+	</table>
+}
+
+@code {
+	private ContextOverviewResult? overview;
+	private string path = "";
+
+	protected override bool LiveUpdates => true;
+
+	protected override async Task LoadAsync()
+	{
+		var repo = await Client.OpenAsync();
+		overview = await new ContextOverview(repo).ComputeAsync();
+	}
+
+	private static RenderFragment Link(ContextEntry entry) => __builder =>
+	{
+		if (entry.State.Record.IsLine)
+		{
+			<a href="/lines/@Format.Q(entry.State.Id)">@entry.State.Name</a> <span class="st st-line">line</span>
+		}
+		else
+		{
+			<a href="/workspaces/@Format.Q(entry.State.Id)">@entry.State.Name</a>
+		}
+	};
+
+	private static RenderFragment Paths(int count, IReadOnlyList<string> examples) => __builder =>
+	{
+		if (count == 0)
+		{
+			<span class="muted">-</span>
+		}
+		else
+		{
+			<b>@count</b>
+			<div class="id small">@string.Join(", ", examples)@(count > examples.Count ? ", …" : "")</div>
+		}
+	};
+
+	private static string KindTitle(string kind) => kind switch
+	{
+		OverlapKind.Lines => "Two lines own the same files",
+		OverlapKind.Blocked => "A workspace not on the line may write files the line owns: mainline rejects its landing there",
+		OverlapKind.Write => "Both may write the same files: their landings may conflict",
+		_ => "One may write files the other only reads"
+	};
+}
