@@ -32,13 +32,14 @@ belongs to.
 
 Read-only context rules
 
-- [ ] A context rule may be marked read-only (proposed syntax: a leading `~`, e.g. `-context "api/,~libs/shared/,~*"`;
+- [x] A context rule may be marked read-only (a leading `~`, e.g. `-context "api/,~libs/shared/,~*"`;
       `~` combines with globs, and `!` still excludes). Read-only paths are materialized (or lazily fetched) like
       in-context paths and are readable by agents.
-- [ ] A snapshot that finds a read-only path created, changed or deleted fails, names the paths and snapshots nothing
-      - the same boundary as for paths outside the context, with a message saying the path is read-only. Full and
-      lazy folders behave the same; on Linux/macOS, read-only files are written without write permission as a hint.
-- [ ] `workspace context` reports `writable` and `read_only` rules and counts (`paths_in_context`,
+- [x] A snapshot that finds a read-only path created, changed or deleted fails, names the paths and snapshots nothing
+      - the same boundary as for paths outside the context, with a message saying the path is read-only. Touching a
+      read-only file without changing its content is no change. Full and lazy folders behave the same. A spec change
+      that makes a path the workspace changed read-only is refused, and so are Studio edits to read-only paths.
+- [x] `workspace context` reports `writable` and `read_only` rules and counts (`paths_in_context`,
       `paths_read_only`); `BASSIA_CONTEXT` carries both. `.bassia.toml` profiles may contain `~` rules. Existing
       specs without `~` behave exactly as today.
 
@@ -126,11 +127,14 @@ Compatibility and failure behaviour
   after each landing into a line (and by the server's background loop for the time threshold).
 - **Read-only rules use a `~` prefix inside the context-spec** (`api/,~libs/shared/,~*`), so specs, profiles and stored
   records stay one list of strings. Rejected: a separate `-read` option and a second stored list.
+- **Read-only files are not write-protected on disk.** The snapshot boundary enforces read-only; sync and context
+  changes must rewrite those files, which a missing write permission would make fragile (and Windows has no matching
+  mode bit).
 
 ## Progress
 
 - [x] Spec agreed; open questions resolved.
-- [ ] Read-only context rules.
+- [x] Read-only context rules.
 - [ ] Lines: record, landing target, delivery, sync, ownership.
 - [ ] CLI and server API.
 - [ ] Studio.
