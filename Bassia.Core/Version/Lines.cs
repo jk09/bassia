@@ -124,11 +124,12 @@ public sealed class LineService(Repository repo)
 			owner, null, ct);
 	}
 
-	/// <summary>The open lines, oldest first.</summary>
+	/// <summary>The open lines, oldest first; lines created in the same millisecond by name (their ids are random).</summary>
 	public async Task<IReadOnlyList<WorkspaceState>> ListAsync(CancellationToken ct = default)
 	{
 		var summaries = (await repo.Workspaces.ListAsync(true, ct: ct)).Where(summary => summary.IsLine).ToList();
-		return (await repo.StatesAsync(summaries, ct)).Where(state => state.Record.IsLine).ToList();
+		return (await repo.StatesAsync(summaries, ct)).Where(state => state.Record.IsLine)
+			.OrderBy(state => state.Record.Created).ThenBy(state => state.Name, StringComparer.Ordinal).ToList();
 	}
 
 	/// <summary>A line by name or id; fails when it is not a line.</summary>
