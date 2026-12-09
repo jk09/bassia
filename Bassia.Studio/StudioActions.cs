@@ -244,6 +244,33 @@ public sealed class StudioActions(MonorepoClient client, StudioUser user)
 		return await (await client.ForAsync(user, ct)).Landing.LandAsync(new LandRequest(state.Id, Leases: leases, Agent: user.Name), ct);
 	}
 
+	// ----- lines (bassia-f4e993e8) -----
+
+	/// <summary>Opens a subtree line: the writable rules of <paramref name="context"/> are what it owns.</summary>
+	public async Task<WorkspaceState> CreateLineAsync(string name, IReadOnlyList<string> context, string intent = "", CancellationToken ct = default)
+	{
+		EnsureCanChange();
+		var (repo, _) = await OpenAsync(ct);
+		return await new LineService(repo).CreateAsync(name.Trim(), user.Name, ContextSpec.Resolve(context, await MainPolicyAsync(repo, ct)), intent, ct: ct);
+	}
+
+	/// <summary>Delivers a line's landings to mainline (or, with <paramref name="dryRun"/>, says whether it could): its owner or an admin; anyone may check.</summary>
+	public async Task<LandResult> DeliverAsync(string line, bool dryRun = false, CancellationToken ct = default)
+	{
+		var (repo, _) = await OpenAsync(ct);
+		var state = dryRun ? await new LineService(repo).ResolveAsync(line, ct) : await OwnedAsync(repo, line, ct);
+		var delivery = (ILineDelivery)(await client.ForAsync(user, ct)).Landing;
+		return await delivery.DeliverAsync(state.Id, user.Name, dryRun, ct: ct);
+	}
+
+	/// <summary>Closes a line; refused while it holds undelivered landings unless <paramref name="abandon"/>.</summary>
+	public async Task<WorkspaceState> CloseLineAsync(string line, bool abandon, CancellationToken ct = default)
+	{
+		var (repo, _) = await OpenAsync(ct);
+		var state = await OwnedAsync(repo, line, ct);
+		return await new LineService(repo).CloseAsync(state.Id, abandon, user.Name, ct);
+	}
+
 	// ----- conflicts -----
 
 	/// <summary>The paths a workspace stores as conflicts (after a sync the policy could not merge).</summary>

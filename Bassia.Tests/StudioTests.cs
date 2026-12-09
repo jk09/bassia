@@ -5,6 +5,7 @@ using System.Text;
 using Bassia.Core.Model;
 using Bassia.Core.Storage;
 using Bassia.Core.Version;
+using Bassia.Core.Workspaces;
 using Bassia.Server;
 using Bassia.Stores;
 using Bassia.Studio;
@@ -121,6 +122,47 @@ public sealed class StudioTests : IAsyncLifetime
 		Assert.DoesNotContain("last landing", page);
 		Assert.Contains("Add the greeter", page);
 		Assert.Contains("Greet the moon", page);
+	}
+
+	[PostgresFact]
+	public async Task Lines_AreCreatedShownLandedIntoAndDelivered()
+	{
+		var lead = As("dave");
+		var line = await lead.CreateLineAsync("src-line", ["src/", "~*"], "The greeter team");
+		var dev = As("erin");
+		var tweak = await dev.CreateAsync("tweak", on: "src-line");
+		Assert.Equal(["src/", "~*"], tweak.Record.Context);
+		await Assert.ThrowsAsync<ContextBoundaryException>(() => dev.SaveTextAsync(tweak.Id, "README.md", "# Mine\n", null));
+		var leaf = await LeafAsync(server.Repo, tweak, "src/hello.txt");
+		await dev.SaveTextAsync(tweak.Id, "src/hello.txt", "hello\nlines\n", leaf!.Id);
+
+		var files = await PageAsync($"/workspaces/{tweak.Id}/files");
+		Assert.Contains("access-read-only", files);
+		Assert.Contains("access-writable", files);
+		var workspace = await PageAsync($"/workspaces/{tweak.Id}");
+		Assert.Contains("Land into line", workspace);
+		Assert.Contains("src-line", workspace);
+
+		var landed = await dev.LandAsync(tweak.Id);
+		Assert.Equal(LandOutcome.Landed, landed.Outcome);
+		Assert.Equal("src-line", landed.Line);
+		Assert.Equal("hello\nmoon\n", await MainlineTextAsync("src/hello.txt"));
+
+		var lines = await PageAsync("/lines");
+		Assert.Contains("src-line", lines);
+		Assert.Contains("~*", lines);
+		var page = await PageAsync($"/lines/{line.Id}");
+		Assert.Contains("Landings into the line", page);
+		Assert.Contains("waiting", page);
+		Assert.Contains("lines", page);
+		Assert.Contains("Workspaces on this line", page);
+
+		await Assert.ThrowsAsync<StudioForbiddenException>(() => dev.DeliverAsync(line.Id));
+		Assert.Equal(LandOutcome.WouldLand, (await dev.DeliverAsync(line.Id, dryRun: true)).Outcome);
+		Assert.Equal(LandOutcome.Landed, (await lead.DeliverAsync(line.Id)).Outcome);
+		Assert.Equal("hello\nlines\n", await MainlineTextAsync("src/hello.txt"));
+		Assert.Contains("yes", await PageAsync($"/lines/{line.Id}"));
+		Assert.Equal(WorkspaceStatus.Closed, (await lead.CloseLineAsync(line.Id, false)).Record.Status);
 	}
 
 	[PostgresFact]

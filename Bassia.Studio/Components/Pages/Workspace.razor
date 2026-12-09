@@ -7,11 +7,12 @@
 @if (state is not null && diff is not null)
 {
 	var record = state.Record;
+	var spec = ContextSpec.Of(record.Context);
 	var mine = User.IsAdmin || record.Owner == User.Name;
 	var act = User.CanChange && mine && state.IsOpen && !Busy;
 	<div class="actions">
 		<button class="btn" disabled="@Busy" @onclick="CheckAsync" title="Would it land now? (dry run)">Check</button>
-		<ConfirmButton Label="Land" Class="primary" Question="Land on mainline?" Disabled="@(!act)" OnConfirm="LandAsync" />
+		<ConfirmButton Label="@(line is null ? "Land" : "Land into line")" Class="primary" Question="@(line is null ? "Land on mainline?" : $"Land into line {line.Name}?")" Disabled="@(!act || record.IsLine)" OnConfirm="LandAsync" />
 		<button class="btn" disabled="@(!act)" @onclick="SyncAsync" title="Rebase onto the newest base">Sync</button>
 		<button class="btn" disabled="@(!act)" @onclick="UndoAsync" title="Undo the last operation (undo again to redo)">Undo</button>
 		<a class="btn" href="/workspaces/@Format.Q(state.Id)/files">Files</a>
@@ -29,6 +30,10 @@
 	@if (!mine && User.CanChange)
 	{
 		<p class="muted">This workspace belongs to @record.Owner; only its owner or an admin may change it.</p>
+	}
+	@if (record.IsLine)
+	{
+		<p class="notice">This workspace is a line: workspaces on it land into it, and it delivers to mainline from <a href="/lines/@Format.Q(state.Id)">its line page</a>.</p>
 	}
 	@if (check is not null)
 	{
@@ -63,20 +68,35 @@
 			<td>
 				@if (editingContext)
 				{
-					<input class="context" @bind="contextText" placeholder="all, or rules: api/, *.md, !api/testdata/, @@profile" />
+					<input class="context" @bind="contextText" placeholder="all, or rules: api/, *.md, ~libs/ (read-only), !api/testdata/, @@profile" />
 					<div><button class="btn primary" disabled="@Busy" @onclick="SetContextAsync">Save</button> <button class="btn" @onclick="() => editingContext = false">Cancel</button></div>
 				}
 				else
 				{
-					<code>@(record.Context is { Count: > 0 } rules ? string.Join(", ", rules) : "all")</code>
+					@if (spec.HasReadOnly)
+					{
+						<code>@string.Join(", ", spec.WritablePatterns)</code> <span class="access access-writable">writable</span>
+						<code>@string.Join(", ", spec.ReadOnlyPatterns)</code> <span class="access access-read-only">read-only</span>
+					}
+					else
+					{
+						<code>@(record.Context is { Count: > 0 } rules ? string.Join(", ", rules) : "all")</code>
+					}
 					<span class="muted">the paths this workspace contains</span>
 					@if (act) { <button class="btn small" @onclick="StartContext">Change</button> }
 				}
 			</td>
 		</tr>
 		<tr><td>owner</td><td>@record.Owner</td></tr>
-		<tr><td>base</td><td><a href="/log/@record.BaseSeq">mainline seq @record.BaseSeq</a></td></tr>
-		<tr><td>stacked on</td><td class="id">@(record.Parent is { } parent ? parent : "mainline")</td></tr>
+		<tr><td>base</td><td>@if (line is not null) { <text>line </text><a href="/lines/@Format.Q(line.Id)">@line.Name</a><text>, over </text> }<a href="/log/@record.BaseSeq">mainline seq @record.BaseSeq</a></td></tr>
+		@if (line is not null)
+		{
+			<tr><td>line</td><td><a href="/lines/@Format.Q(line.Id)">@line.Name</a> <span class="muted">lands into the line, which delivers to mainline</span></td></tr>
+		}
+		else
+		{
+			<tr><td>stacked on</td><td class="id">@(record.Parent is { } parent ? parent : "mainline")</td></tr>
+		}
 		<tr><td>id</td><td class="id">@state.Id</td></tr>
 		@if (record.Run is { } run)
 		{
@@ -142,6 +162,7 @@
 	private bool Split => View == "split";
 
 	private WorkspaceState? state;
+	private WorkspaceState? line;
 	private Commit? working;
 	private DiffSet? diff;
 	private LandResult? check;
@@ -162,6 +183,7 @@
 	{
 		(state, diff) = await Client.WorkspaceAsync(Id);
 		working = await Client.Repo.Objects.ReadCommitAsync(state.Record.Working);
+		line = state.Record.Parent is { } parent && await Client.Repo.FindWorkspaceAsync(parent) is { IsOpen: true, Record.IsLine: true } open ? open : null;
 		conflicts = await Actions.ConflictsAsync(state.Id);
 		operations = [];
 		await foreach (var entry in Client.Repo.LogAsync(HeadName.Workspace(state.Id), 50))

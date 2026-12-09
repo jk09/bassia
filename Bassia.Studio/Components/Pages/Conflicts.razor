@@ -14,6 +14,8 @@
 {
 	<section class="conflict">
 		<h3><a href="/workspaces/@Format.Q(row.Workspace)">@row.Name</a> <span class="muted">@row.Owner</span>
+			@if (row.IsLine) { <span class="st st-line">line delivery</span> }
+			else if (row.Line is { } line) { <span class="muted">into line</span> <a class="st st-line" href="/lines/@Format.Q(lineIds.GetValueOrDefault(line, line))">@line</a> }
 			<span class="st st-@row.Outcome">@row.Outcome</span>
 			@if (!row.Current) { <span class="muted" title="Its paths or commits moved since it was reconciled; the server is reconciling it again.">(reconciling)</span> }</h3>
 		<div class="attn">@row.Message</div>
@@ -65,6 +67,7 @@ else
 	private List<HotPath> hot = [];
 	private Dictionary<string, string> names = [];
 	private Dictionary<string, string> runs = [];
+	private Dictionary<string, string> lineIds = [];
 
 	protected override bool LiveUpdates => true;
 
@@ -72,11 +75,14 @@ else
 	{
 		var repo = await Client.OpenAsync();
 		var overview = await Actions.OverviewAsync();
-		rows = overview.Workspaces.Where(row => row.Outcome is LandOutcome.NeedsReplay or LandOutcome.Conflict or LandOutcome.Rejected).ToList();
+		// Grouped by where they land: mainline first, then each line (its delivery, then the workspaces on it).
+		rows = overview.Workspaces.Where(row => row.Outcome is LandOutcome.NeedsReplay or LandOutcome.Conflict or LandOutcome.Rejected)
+			.OrderBy(row => row.Line ?? "", StringComparer.Ordinal).ThenBy(row => !row.IsLine).ToList();
 		overlaps = overview.Overlaps.Take(50).ToList();
 		hot = overview.HotPaths.Take(20).ToList();
 		var open = await repo.ListWorkspacesAsync();
 		names = open.ToDictionary(state => state.Id, state => state.Name);
+		lineIds = open.Where(state => state.Record.IsLine).ToDictionary(state => state.Name, state => state.Id);
 		runs = open.Where(state => state.Record.Run is not null).ToDictionary(state => state.Id, state => state.Record.Run!.RunId);
 	}
 

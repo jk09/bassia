@@ -1,0 +1,79 @@
+@page "/lines"
+@inherits StudioPage
+
+<PageTitle>Lines · Bassia Studio</PageTitle>
+<h1>Lines</h1>
+<p class="muted">A line lets a team work on one subtree of the monorepo, like a sparse checkout with its own trunk: the writable rules of its
+	context-spec are the subtree it owns, its <code>~</code> rules are read-only. Workspaces and agentic runs on the line land into it
+	without touching mainline; the line delivers their work to mainline as one landing. While a line is open, only it lands its subtree on mainline.</p>
+<Banner Notice="@Notice" Error="@Error" />
+@if (lines.Count == 0 && Error is null)
+{
+	<p class="notice">No open line.</p>
+}
+else
+{
+	<table class="list">
+		<tr><th>Line</th><th>Owns</th><th>Read-only</th><th>Base</th><th>Line seq</th><th>Pending</th><th>Workspaces</th><th>Last delivery</th><th>Owner</th></tr>
+		@foreach (var (line, members) in lines)
+		{
+			var record = line.Record;
+			var spec = ContextSpec.Of(record.Context);
+			var state = record.Line!;
+			<tr>
+				<td class="id"><a href="/lines/@Format.Q(line.Id)">@line.Name</a></td>
+				<td class="id">@string.Join(", ", spec.WritablePatterns)</td>
+				<td class="id">@string.Join(", ", spec.ReadOnlyPatterns)</td>
+				<td><a href="/log/@record.BaseSeq">seq @record.BaseSeq</a></td>
+				<td>@state.Seq</td>
+				<td>@(state.Pending.Count == 0 ? "-" : state.Pending.Count.ToString())</td>
+				<td>@members</td>
+				<td>
+					@if (state.LastDeliveryMainSeq is { } seq) { <a href="/log/@seq">seq @seq</a> <span class="muted">@Format.Time(state.LastDelivery!.Value)</span> }
+					else { <span class="muted">never</span> }
+					@if (state.LastError is { } error) { <div class="attn">@error</div> }
+				</td>
+				<td>@record.Owner</td>
+			</tr>
+		}
+	</table>
+}
+@if (User.CanChange)
+{
+	<h2>New line</h2>
+	<div class="form">
+		<label>Name <input @bind="name" placeholder="api" /></label>
+		<label>Context-spec <input class="context" @bind="context" placeholder="api/, ~*, ~libs/shared/  or  @@profile" /></label>
+		<label>Intent <input @bind="intent" placeholder="What the line is for" /></label>
+		<div><button class="btn primary" disabled="@Busy" @onclick="CreateAsync">Create</button></div>
+	</div>
+	<p class="muted">Writable rules (<code>api/</code>) are the line's subtree; <code>~</code> rules (<code>~*</code>, <code>~libs/</code>) are read-only;
+		<code>!</code> rules exclude. Lines own disjoint subtrees.</p>
+}
+
+@code {
+	private List<(WorkspaceState Line, int Members)> lines = [];
+	private string name = "";
+	private string context = "";
+	private string intent = "";
+
+	protected override bool LiveUpdates => true;
+
+	protected override bool Editing => name.Length > 0 || context.Length > 0;
+
+	protected override async Task LoadAsync()
+	{
+		var repo = await Client.OpenAsync();
+		var open = await repo.Workspaces.ListAsync(true);
+		lines = (await new LineService(repo).ListAsync())
+			.Select(line => (line, open.Count(summary => summary.Parent == line.Id))).ToList();
+	}
+
+	private Task CreateAsync() => RunAsync(async () =>
+	{
+		var line = await Actions.CreateLineAsync(name, context.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), intent);
+		name = context = intent = "";
+		Navigation.NavigateTo($"/lines/{Format.Q(line.Id)}");
+		return $"Created line '{line.Name}'.";
+	});
+}

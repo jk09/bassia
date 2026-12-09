@@ -107,3 +107,11 @@ pre.output { max-height: 480px; overflow: auto; }
 .st-running, .st-starting { background: var(--hunk); color: var(--accent); }
 .st-succeeded { background: var(--add); color: var(--add-text); }
 .st-failed, .st-stopped, .st-launch-failed, .st-job-failed { background: var(--del); color: var(--del-text); }
+
+/* Subtree lines and read-only context rules (bassia-f4e993e8) */
+.access { font-size: 0.8em; padding: 0 0.4em; border-radius: 3px; white-space: nowrap; }
+.access-writable { background: var(--add); color: var(--add-text); }
+.access-read-only { background: var(--hunk); color: var(--accent); }
+.access-outside { color: var(--muted, #888); }
+.access-partial { color: var(--accent); border: 1px dashed var(--line); }
+.st-line { background: var(--hunk); color: var(--accent); }
