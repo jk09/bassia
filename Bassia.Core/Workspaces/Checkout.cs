@@ -419,6 +419,7 @@ public sealed class CheckoutProvider(string root, Repository repo) : IWorkspaceP
 	{
 		context ??= state.Context;
 		var outside = new List<string>();
+		var readOnly = new List<string>();
 		var changes = new List<PathChange>();
 		var seen = new HashSet<string>(StringComparer.Ordinal);
 		var hashed = 0;
@@ -496,6 +497,13 @@ public sealed class CheckoutProvider(string root, Repository repo) : IWorkspaceP
 				{
 					var bytes = Encoding.UTF8.GetBytes(target);
 					diskId = ObjectId.Of(bytes);
+					if (!context.IsWritable(path) && !(known is not null && known.DiskId == diskId))
+					{
+						// A change to a read-only path: refused below, and never stored.
+						readOnly.Add(path);
+						continue;
+					}
+
 					leaf = store ? await repo.Objects.WriteSymlinkAsync(target, ct) : new Leaf(EntryKind.Symlink, diskId, bytes.Length);
 				}
 				else
@@ -508,6 +516,12 @@ public sealed class CheckoutProvider(string root, Repository repo) : IWorkspaceP
 						// Touched but not changed (or a conflict left as materialized): only the stat is new.
 						state.Entries[path] = known with { Size = size, Mtime = mtime, Placeholder = false };
 						unchanged++;
+						continue;
+					}
+
+					if (!context.IsWritable(path))
+					{
+						readOnly.Add(path);
 						continue;
 					}
 
@@ -529,6 +543,15 @@ public sealed class CheckoutProvider(string root, Repository repo) : IWorkspaceP
 		}
 
 		outside.AddRange(state.Entries.Keys.Where(path => !seen.Contains(path) && !context.Contains(path)));
+		readOnly.AddRange(state.Entries.Keys.Where(path => !seen.Contains(path) && context.Contains(path) && !context.IsWritable(path)));
+		if (readOnly.Count > 0 && outside.Count == 0)
+		{
+			readOnly.Sort(StringComparer.Ordinal);
+			throw new ContextBoundaryException(readOnly, $"{readOnly.Count} read-only path(s) of the workspace's context-spec '{context}' were created, changed or deleted: " +
+				$"{ContextBoundaryException.List(readOnly)}. Nothing was snapshotted. Make them writable ('bassia workspace context -add <rule>' without '~') or undo those changes.");
+		}
+
+		outside.AddRange(readOnly);
 		if (outside.Count > 0)
 		{
 			outside.Sort(StringComparer.Ordinal);

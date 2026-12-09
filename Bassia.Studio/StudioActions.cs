@@ -123,10 +123,13 @@ public sealed class StudioActions(MonorepoClient client, StudioUser user)
 
 		// Studio edits the working commit directly, so it guards the context boundary a snapshot guards in a folder.
 		var context = ContextSpec.Of(state.Record.Context);
-		var outside = changes.Select(change => change.Path).Where(path => !context.Contains(path)).ToList();
+		var outside = changes.Select(change => change.Path).Where(path => !context.IsWritable(path)).ToList();
 		if (outside.Count > 0)
 		{
-			throw new ContextBoundaryException(outside, $"{ContextBoundaryException.List(outside)} is outside workspace '{state.Name}''s context-spec '{context}'; widen its context first.");
+			var readOnly = outside.All(context.Contains);
+			throw new ContextBoundaryException(outside, readOnly
+				? $"{ContextBoundaryException.List(outside)} is read-only in workspace '{state.Name}''s context-spec '{context}'; make it writable first."
+				: $"{ContextBoundaryException.List(outside)} is outside workspace '{state.Name}''s context-spec '{context}'; widen its context first.");
 		}
 
 		return await repo.UpdateWorkspaceAsync(state.Id, async current =>

@@ -153,7 +153,7 @@ internal sealed class AgentRunner(Monorepo monorepo)
 					["BASSIA_RUN_ID"] = runId,
 					["BASSIA_WORKSPACE"] = workspace.Id,
 					["BASSIA_MONOREPO"] = monorepo.Root,
-					// What the workspace contains: the agent may read and change only these paths ('all': everything).
+					// What the workspace contains: the agent may read these paths and change those without '~' ('all': everything).
 					["BASSIA_CONTEXT"] = ContextSpec.Of(workspace.Record.Context).ToString()
 				};
 				exit = await ShellCommand.RunAsync(line, local.Root, environment, null, text =>

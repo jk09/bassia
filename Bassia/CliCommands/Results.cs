@@ -43,6 +43,13 @@ internal static class Results
 			["context"] = record.Context is { Count: > 0 } context ? context.ToList() : new List<string> { "all" },
 			["operations"] = state.Operation.Seq + 1
 		};
+		var spec = Core.Workspaces.ContextSpec.Of(record.Context);
+		if (spec.HasReadOnly)
+		{
+			data["writable"] = spec.WritablePatterns.ToList();
+			data["read_only"] = spec.ReadOnlyPatterns.ToList();
+		}
+
 		if (record.Run is { } run)
 		{
 			data["run"] = Run(run);

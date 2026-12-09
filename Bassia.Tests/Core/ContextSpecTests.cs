@@ -62,6 +62,93 @@ public sealed class ContextSpecTests
 		Assert.Throws<VersionException>(() => ContextSpec.Parse([rule]));
 	}
 
+	[Theory]
+	[InlineData("api/,~libs/", "libs/a.cs", true, false)]
+	[InlineData("api/,~libs/", "api/a.cs", true, true)]
+	[InlineData("api/,~libs/", "web/a.cs", false, false)]
+	[InlineData("~*,api/", "api/a.cs", true, true)]
+	[InlineData("~*,api/", "README.md", true, false)]
+	[InlineData("api/,~api/generated/", "api/generated/x.cs", true, false)]
+	[InlineData("~libs/,!libs/big/", "libs/big/x.bin", false, false)]
+	[InlineData("~libs/,libs/mine/", "libs/mine/x.cs", true, true)]
+	[InlineData("api/", ".bassia.toml", true, true)]
+	[InlineData("api/,~*", ".bassia.toml", true, false)]
+	[InlineData("all", "x/y.cs", true, true)]
+	public void ReadOnlyRules_LastMatchDecidesVisibilityAndWritability(string rules, string path, bool inside, bool writable)
+	{
+		var spec = ContextSpec.Parse([rules]);
+		Assert.Equal(inside, spec.Contains(path));
+		Assert.Equal(writable, spec.IsWritable(path));
+		Assert.Equal(inside && !writable, spec.IsReadOnly(path));
+	}
+
+	[Fact]
+	public void ReadOnlyRules_ParseSplitAndOwn()
+	{
+		var spec = ContextSpec.Parse(["api/,~ libs/shared/,!api/testdata/,~*"]);
+		Assert.Equal(["api/", "~libs/shared/", "!api/testdata/", "~*"], spec.Patterns);
+		Assert.Equal(["api/", "!api/testdata/"], spec.WritablePatterns);
+		Assert.Equal(["~libs/shared/", "~*"], spec.ReadOnlyPatterns);
+		Assert.True(spec.HasReadOnly);
+		Assert.True(spec.HasWritable);
+		Assert.True(spec.MayContainUnder("libs"));
+		Assert.True(spec.Owns("api/a.cs"));
+		Assert.False(spec.Owns("libs/shared/a.cs"));
+		Assert.False(spec.Owns("api/testdata/a.bin"));
+		Assert.False(spec.Owns(".bassia.toml"));
+		Assert.False(ContextSpec.All.Owns("api/a.cs"));
+		Assert.False(ContextSpec.Parse(["~libs/"]).HasWritable);
+		Assert.Throws<VersionException>(() => ContextSpec.Parse(["~!libs/"]));
+		Assert.Equal(spec, ContextSpec.Of(spec.ToStored()));
+	}
+
+	[Theory]
+	[InlineData("libs/shared/util.cs", "changed\n")]
+	[InlineData("libs/shared/new.cs", "new\n")]
+	[InlineData("libs/shared/util.cs", null)]
+	public async Task ASnapshot_RefusesAChangeToAReadOnlyPath_ButReadsIt(string path, string? content)
+	{
+		var (repo, client, dir, _) = await SetupAsync();
+		using var cleanup = dir;
+		await repo.CommitAsync(new Dictionary<string, string?> { ["libs/shared/util.cs"] = "util\n", ["libs/other/x.cs"] = "x\n" }, "libs");
+		var (state, local) = await client.CreateAsync("api-fix", dir.Combine("ws"), context: ContextSpec.Parse(["*,api/,~libs/shared/"]));
+		var root = dir.Combine("ws");
+		Assert.Equal("util\n", await File.ReadAllTextAsync(Path.Combine(root, "libs", "shared", "util.cs")));
+		Assert.False(File.Exists(Path.Combine(root, "libs", "other", "x.cs")));
+		Assert.Contains("libs/shared/util.cs", local.State.Entries.Keys);
+
+		// Touching a read-only file without changing it is no change.
+		File.SetLastWriteTimeUtc(Path.Combine(root, "libs", "shared", "util.cs"), DateTime.UtcNow.AddMinutes(-5));
+		await File.WriteAllTextAsync(Path.Combine(root, "api", "src", "server.cs"), "edited\n");
+		state = (await client.SnapshotAsync(state)).Workspace;
+
+		var full = Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar));
+		if (content is null)
+		{
+			File.Delete(full);
+		}
+		else
+		{
+			await File.WriteAllTextAsync(full, content);
+		}
+
+		var refused = await Assert.ThrowsAsync<ContextBoundaryException>(() => client.SnapshotAsync(state));
+		Assert.Equal([path], refused.Paths);
+		Assert.Contains("read-only", refused.Message);
+		Assert.Equal(state.Record.Working, (await repo.Repo.FindWorkspaceAsync(state.Id))!.Record.Working);
+	}
+
+	[Fact]
+	public async Task AContextChange_ThatMakesAChangedPathReadOnly_IsRefused()
+	{
+		var (_, client, dir, _) = await SetupAsync();
+		using var cleanup = dir;
+		var (state, _) = await client.CreateAsync("api-fix", dir.Combine("ws"), context: ContextSpec.Parse(["*,api/"]));
+		await File.WriteAllTextAsync(Path.Combine(dir.Combine("ws"), "api", "src", "server.cs"), "edited\n");
+		var refused = await Assert.ThrowsAsync<ContextBoundaryException>(() => client.SetContextAsync(state, ContextSpec.Parse(["*,~api/"])));
+		Assert.Equal(["api/src/server.cs"], refused.Paths);
+	}
+
 	[Fact]
 	public void Policy_ReadsTheDefaultAndProfiles()
 	{
