@@ -58,7 +58,7 @@ public sealed class Repository
 		Objects = new ObjectAccess(Store, chunks, trees);
 		Trees = new Trees(Objects);
 		Diffs = new Diffs(Trees);
-		Workspaces = workspaces ?? new ScanningWorkspaceIndex(Views, Objects, Paths);
+		Workspaces = ContractChecks.Wrap(workspaces ?? new ScanningWorkspaceIndex(Views, Objects, Paths));
 	}
 
 	/// <summary>The workspace registry: it moves the workspace and candidate heads and answers every question about workspaces.</summary>

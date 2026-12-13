@@ -125,6 +125,65 @@ a `ref struct`, and `ObjectAccess.Identify` uses the chunker directly.
 | LS-13 | post | always | `List` | leases are listed by prefix |
 | LS-14 | post | always | `Get` | a lease is found by its id |
 
+### WI - `IWorkspaceIndex`
+
+| Id | Kind | Checked | Members | Spec |
+| --- | --- | --- | --- | --- |
+| WI-1 | invariant | sequential | after every call | a workspace is listed once, among the open or the closed ones by its status |
+| WI-2 | pre, throws ArgumentNullException | always | `Advance`, `Get`, `Find`, `Stale`, `Record` | the arguments are given |
+| WI-3 | pre | always | `Advance`, `AdvanceCandidate`, `Remove`, `Record` | a workspace has an id and its head points at an operation |
+| WI-4 | post | always | `Advance` | a successful swap moves the workspace head to the summary's head and reports it |
+| WI-5 | post | sequential | `Advance` | a swap succeeds exactly when the workspace head is where the caller expected |
+| WI-6 | post | sequential | `Advance` | a head and its row change together: after a swap the row is the summary, keeping its candidate |
+| WI-7 | post | sequential | `Advance` | a stale swap leaves the row as it was |
+| WI-8 | pre | always | `AdvanceCandidate` | removing a candidate names the head it removes |
+| WI-9 | pre | always | `AdvanceCandidate`, `Record` | a candidate has an id and its touched paths |
+| WI-10 | post | always | `AdvanceCandidate` | a successful candidate swap reports the new candidate head, or none once removed |
+| WI-11 | post | sequential | `AdvanceCandidate` | a head and its row change together: after a candidate swap the workspace's row names the new candidate |
+| WI-12 | post | sequential | `Remove` | a removed workspace leaves no row; a refused removal changes nothing |
+| WI-13 | post | sequential | `Remove` | a workspace is removed exactly when its head still points at the expected operation |
+| WI-14 | pre | always | `List` | a page has a size |
+| WI-15 | post | always | `List` | a listing holds at most the size asked for, of the status and age asked for |
+| WI-16 | post | always | `List` | open workspaces are listed oldest first, closed ones newest first, each once |
+| WI-17 | post | always | `Get` | a lookup by id returns only workspaces asked for, each once |
+| WI-18 | post | sequential | `Get` | a lookup by id leaves out only unknown ids |
+| WI-19 | post | always | `Find` | a reference means a workspace named so, or an open one whose id or name starts with it, oldest first |
+| WI-20 | post | sequential | `Find` | every workspace a reference may mean is found |
+| WI-21 | post | always | `Stale` | a stale workspace is reported once |
+| WI-22 | post | sequential | `Stale` | stale workspaces are open ones, oldest first, and every open one without a candidate is stale |
+| WI-23 | post | always | `Unindexed` | only workspace and candidate heads are reported unindexed |
+| WI-24 | post | sequential | `Record` | a recorded row is the summary with its candidate |
+| WI-25 | post | sequential | `Prune` | pruning only drops rows |
+
+### TS - `ITreeStore`
+
+| Id | Kind | Checked | Members | Spec |
+| --- | --- | --- | --- | --- |
+| TS-1 | pre, throws ArgumentNullException | always | `Has`, `GetMany`, `GetPath`, `PutMany` | the arguments are given |
+| TS-2 | pre | always | `Has`, `GetMany`, `GetSubtrees`, `GetPath` | a tree id is a hash, never empty |
+| TS-3 | post | always | `Has` | has answers once per id, in order |
+| TS-4 | post | sequential | `Has` | has agrees with what a read finds |
+| TS-5 | post | always | `GetMany` | a read returns only trees asked for |
+| TS-6 | post | always | `GetMany`, `GetSubtrees`, `GetPath` | every tree returned hashes to its id (content addressing) |
+| TS-7 | pre | always | `GetSubtrees` | a walk has a depth and a limit |
+| TS-8 | post | always | `GetSubtrees` | a walk returns at most its limit of trees |
+| TS-9 | post | always | `GetSubtrees` | a walk returns the root and trees below it, none deeper than asked |
+| TS-10 | post | sequential | `GetSubtrees` | a walk below its limit leaves out no tree within its depth that the store holds |
+| TS-11 | post | always | `GetPath` | a path lookup returns exactly the trees along the path, stopping where a name is absent or not a directory |
+| TS-12 | post | sequential | `GetPath` | a path lookup stops short only of a tree the store does not hold |
+| TS-13 | pre | always | `PutMany` | each id is the hash of its tree's canonical encoding |
+| TS-14 | post | sequential | `PutMany` | read-after-write: every tree put is held |
+
+### TM - `ITreeStoreMaintenance`
+
+| Id | Kind | Checked | Members | Spec |
+| --- | --- | --- | --- | --- |
+| TM-1 | pre, throws ArgumentNullException | always | `Reach`, `Delete` | the arguments are given |
+| TM-2 | post | sequential | `Reach` | the reach is every tree held below the roots (roots included) and every non-directory entry of them, each once |
+| TM-3 | post | always | `Delete` | a delete counts at most the trees it was given |
+| TM-4 | post | sequential | `Delete` | a delete returns how many of the trees went |
+| TM-5 | post | sequential | `Delete` | a delete without a cutoff removes every tree it was given |
+
 ### LR - `ILeaseRules`
 
 | Id | Kind | Checked | Members | Spec |

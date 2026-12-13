@@ -14,7 +14,8 @@ public sealed class ObjectAccess(IObjectStore store, ChunkParameters? chunks = n
 	/// <summary>The most trees one subtree prefetch brings into the cache.</summary>
 	public const int SubtreeLimit = 20_000;
 
-	private readonly ITreeStore treeStore = treeStore ?? new ObjectBackedTreeStore(store);
+	// Behind a contract-checking proxy when BASSIA_CONTRACTS is set (docs/contracts.md).
+	private readonly ITreeStore treeStore = ContractChecks.Wrap(treeStore ?? new ObjectBackedTreeStore(store));
 
 	/// <summary>Where tree objects live: a relational tree store on the server and in local monorepos, else the object store.</summary>
 	public ITreeStore TreeStore => treeStore;

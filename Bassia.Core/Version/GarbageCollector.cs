@@ -159,7 +159,7 @@ public sealed class GarbageCollector(Repository repo, IObjectStoreMaintenance ma
 		return new GcReport(roots.Count, live.Count, blobs, swept, sweptBytes, young, pruned, dryRun, treesSwept, reached.Count);
 	}
 
-	private ITreeStoreMaintenance? treeMaintenance => repo.Objects.TreeStore as ITreeStoreMaintenance;
+	private ITreeStoreMaintenance? treeMaintenance => Contracts.ContractChecks.Capability<ITreeStoreMaintenance>(repo.Objects.TreeStore);
 
 	/// <summary>File objects read at once ahead of the marking walk.</summary>
 	private const int ReadAhead = 16;

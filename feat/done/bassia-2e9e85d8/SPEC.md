@@ -34,6 +34,11 @@ and turns them into property tests; it is not on nuget.org yet.
 - [x] AC5: `Bassia.Core.PropertyTests` holds FsCheck properties for every contract interface - single calls and call
       sequences over the memory stores and the rule implementations - and passes; findings that contradict the spec
       are reported, not hidden.
+- [x] AC7: `IWorkspaceIndex` (contracts `WI-*`), `ITreeStore` (`TS-*`) and `ITreeStoreMaintenance` (`TM-*`) carry
+      contracts from their docs and "Workspace registry" / "Trees" in the reference; `Repository` wraps the registry
+      and `ObjectAccess` the tree store, and the garbage collector still finds the tree store's maintenance.
+- [x] AC8: Property tests drive `MemoryWorkspaceIndex`, `MemoryTreeStore` and `ObjectBackedTreeStore` with call
+      sequences; `Bassia.Tests` with `BASSIA_CONTRACTS=1` adds no failure.
 - [x] AC6: ContractCheck comes from a git submodule (`external/ContractExpressions`, pinned) referenced as projects;
       CI checks out submodules and runs the property tests.
 
@@ -51,7 +56,8 @@ and turns them into property tests; it is not on nuget.org yet.
 ## Decisions
 
 - Scope (user, 2026-12-13): the storage traits and the rule classes `LeaseRules`, `PathNames`, `Chunker`; version
-  services (`Trees`, `WorkspaceService`, `LandingService`) are a later record.
+  services (`Trees`, `WorkspaceService`, `LandingService`) are a later record. Extended (user, same day) to the
+  derived traits `IWorkspaceIndex` and `ITreeStore` (with `ITreeStoreMaintenance`, its sibling as `OM` is `OS`'s).
 - Runtime use (user): opt-in with `BASSIA_CONTRACTS=1`; production default stays unwrapped.
 - Dependency (user): git submodule of jk09/ContractExpressions with project references, until ContractCheck is on
   nuget.org. Rejected: committed `.nupkg` feed (binaries in git), waiting for nuget.org (no build until then).
@@ -66,7 +72,15 @@ and turns them into property tests; it is not on nuget.org yet.
   never stored; it is now a no-op, like the memory store (OM-2).
 - Kept as is: `LandingTests.GarbageCollection_SweepsUnreachableOldBlobs_AndPrunesClosedWorkspaces` corrupts a blob on
   purpose, so with checking on OS-7 reports the corrupt store before the scrubber does - the contract is right there.
-- Identifiers: `<area>-<n>` per interface (`OS`, `OM`, `VS`, `PI`, `LS`, `LR`, `PN`, `CH`), never reused; the catalog
+- Tree state in clauses is read with `GetMany`, never `Has`: `Has` counts as use and would delay garbage collection,
+  so a clause calling it would change what a delete with a cutoff keeps.
+- Registry repairs (`Record`, `Prune`) are property-tested in sequences of their own: a recorded row describes no head,
+  and the swap clause WI-5 assumes the registry describes its heads.
+- Open conflict (reported, tests unchanged): `WorkspaceIndexTests.ARepositoryOnTheRegistry_AnswersWhatReadingEveryHeadAnswers`
+  and `WorkspaceRegistryServerTests.AnOlderClient_ThatListsHeads_StillWorks_AndTheServerRecordsWhatItMoves` assert
+  `IsType<ScanningWorkspaceIndex>(repo.Workspaces)`, which is the checking proxy when `BASSIA_CONTRACTS` is set. They
+  pass with checking off (the default, and CI).
+- Identifiers: `<area>-<n>` per interface (`OS`, `OM`, `VS`, `PI`, `LS`, `WI`, `TS`, `TM`, `LR`, `PN`, `CH`), never reused; the catalog
   in `docs/contracts.md` maps each to its spec source.
 
 ## Progress
@@ -77,10 +91,13 @@ and turns them into property tests; it is not on nuget.org yet.
 - [x] Property tests: 25 properties; a throwaway mutation check confirmed three seeded store/rule bugs are caught
 - [x] Triage: DiskObjectStore.DeleteAsync fixed; PI-2/PI-14 retired; state-reading clauses made sequential; a capability probe (`is not IObjectPrefetcher`) routed through `ContractChecks.Capability`
 - [x] Docs (catalog, reference, CLAUDE.md), CI checks out submodules
+- [x] Workspace registry and tree store contracts: 44 clauses (WI 25, TS 14, TM 5), 135 live in all; 4 more
+      properties (29); a throwaway mutation check (walk too deep, path stopped short, find without prefixes) is caught
+      by TS-9, TS-12 and WI-20
 
 ## Validation
 
 - `dotnet build Bassia.slnx`
 - `dotnet test Bassia.Core.PropertyTests` (three runs, fresh seeds)
 - `dotnet test Bassia.Tests` with and without `BASSIA_CONTRACTS=1` (needs `BASSIA_TEST_POSTGRES`): all pass without;
-  with it, all but the deliberate corruption in the scrub test (OS-7, above)
+  with it, all but the deliberate corruption in the scrub test (OS-7) and the two registry type assertions (above)

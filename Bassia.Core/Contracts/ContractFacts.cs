@@ -188,6 +188,203 @@ internal static class ContractFacts
 
 	public static bool StrictlyDescending(IReadOnlyList<MainlineEntry> entries) => entries.Zip(entries.Skip(1)).All(pair => pair.First.Seq > pair.Second.Seq);
 
+	// --- Trees ---------------------------------------------------------------------------------------------------------
+
+	/// <summary>Whether a tree's id is the hash of its canonical encoding.</summary>
+	public static bool TreeHashesTo(Tree tree, ObjectId id) => !id.IsEmpty && ObjectId.Of(ObjectCodec.Encode(tree)) == id;
+
+	public static bool AllTreesHashed(IReadOnlyDictionary<ObjectId, Tree> trees) => trees.All(pair => TreeHashesTo(pair.Value, pair.Key));
+
+	public static bool AllTreesHashed(IReadOnlyList<(ObjectId Id, Tree Tree)> trees) => trees.All(item => item.Tree is not null && TreeHashesTo(item.Tree, item.Id));
+
+	/// <summary>The trees a store holds among <paramref name="ids"/>, read with <c>GetMany</c>: unlike <c>Has</c>, a read is not a use that delays collection.</summary>
+	public static IReadOnlyDictionary<ObjectId, Tree> HeldTrees(ITreeStore store, IReadOnlyList<ObjectId> ids) =>
+		Wait(store.GetManyAsync(ids, CancellationToken.None));
+
+	public static bool HoldsTree(ITreeStore store, ObjectId id) => HeldTrees(store, [id]).ContainsKey(id);
+
+	/// <summary>Whether a tree store, seen through its maintenance interface, holds a tree; false when it is not a tree store.</summary>
+	public static bool HoldsTree(object store, ObjectId id) => ContractChecks.Unwrap(store) is ITreeStore trees && HoldsTree(trees, id);
+
+	public static int HeldTreeCount(object store, IReadOnlyList<ObjectId> ids) =>
+		ContractChecks.Unwrap(store) is ITreeStore trees ? HeldTrees(trees, ids.Distinct().ToList()).Count : 0;
+
+	public static bool HasAgreesWithGet(ITreeStore store, IReadOnlyList<ObjectId> ids, IReadOnlyList<bool> held)
+	{
+		var trees = HeldTrees(store, ids);
+		return held.Count == ids.Count && ids.Select((id, index) => held[index] == trees.ContainsKey(id)).All(agrees => agrees);
+	}
+
+	/// <summary>
+	/// The trees a subtree answer holds, by level from <paramref name="root"/> (shortest), or null when one of them is not
+	/// reachable from the root through the answer itself.
+	/// </summary>
+	private static Dictionary<ObjectId, int>? Levels(ObjectId root, IReadOnlyDictionary<ObjectId, Tree> trees)
+	{
+		var levels = new Dictionary<ObjectId, int>();
+		if (trees.Count == 0)
+		{
+			return levels;
+		}
+
+		if (!trees.ContainsKey(root))
+		{
+			return null;
+		}
+
+		var queue = new Queue<ObjectId>([root]);
+		levels[root] = 0;
+		while (queue.TryDequeue(out var id))
+		{
+			foreach (var entry in trees[id].Entries.Where(entry => entry.Kind == EntryKind.Tree))
+			{
+				if (trees.ContainsKey(entry.Id) && levels.TryAdd(entry.Id, levels[id] + 1))
+				{
+					queue.Enqueue(entry.Id);
+				}
+			}
+		}
+
+		return levels.Count == trees.Count ? levels : null;
+	}
+
+	/// <summary>Whether a subtree answer is the root and trees below it, connected through the answer, none deeper than <paramref name="depth"/>.</summary>
+	public static bool SubtreesWellFormed(ObjectId root, int depth, IReadOnlyDictionary<ObjectId, Tree> trees) =>
+		Levels(root, trees) is { } levels && levels.Values.All(level => level <= depth);
+
+	/// <summary>
+	/// Whether a subtree answer that stopped below its limit left out nothing the store holds: no root it holds, and no
+	/// child directory (above <paramref name="depth"/>) of a returned tree.
+	/// </summary>
+	public static bool SubtreesComplete(ITreeStore store, ObjectId root, int depth, int limit, IReadOnlyDictionary<ObjectId, Tree> trees)
+	{
+		if (trees.Count >= limit)
+		{
+			return true;
+		}
+
+		if (trees.Count == 0)
+		{
+			return limit == 0 || !HoldsTree(store, root);
+		}
+
+		var levels = Levels(root, trees) ?? [];
+		var missing = levels.Where(pair => pair.Value < depth)
+			.SelectMany(pair => trees[pair.Key].Entries.Where(entry => entry.Kind == EntryKind.Tree && !trees.ContainsKey(entry.Id)).Select(entry => entry.Id))
+			.Distinct().ToList();
+		return missing.Count == 0 || HeldTrees(store, missing).Count == 0;
+	}
+
+	/// <summary>The walk a path answer describes: the ids along it, and the id where it stopped for want of a tree (or null).</summary>
+	private static (HashSet<ObjectId> Along, ObjectId? Lacking) Walk(ObjectId root, IReadOnlyList<string> names, IReadOnlyDictionary<ObjectId, Tree> trees)
+	{
+		var along = new HashSet<ObjectId>();
+		var id = root;
+		for (var index = 0; ; index++)
+		{
+			if (!trees.TryGetValue(id, out var tree))
+			{
+				return (along, id);
+			}
+
+			along.Add(id);
+			if (index == names.Count || tree.Find(names[index]) is not { Kind: EntryKind.Tree } entry)
+			{
+				return (along, null);
+			}
+
+			id = entry.Id;
+		}
+	}
+
+	/// <summary>Whether a path answer is exactly the trees along the path from the root, as far as it goes.</summary>
+	public static bool PathWellFormed(ObjectId root, IReadOnlyList<string> names, IReadOnlyDictionary<ObjectId, Tree> trees) =>
+		Walk(root, names, trees).Along.SetEquals(trees.Keys);
+
+	/// <summary>Whether a path answer stopped only where the store holds no tree: it did not stop short of one it holds.</summary>
+	public static bool PathComplete(ITreeStore store, ObjectId root, IReadOnlyList<string> names, IReadOnlyDictionary<ObjectId, Tree> trees) =>
+		Walk(root, names, trees).Lacking is not { } lacking || !HoldsTree(store, lacking);
+
+	/// <summary>Whether a reach is the closure of the roots over the trees the store holds, with every non-directory entry of them.</summary>
+	public static bool ReachIsClosure(object maintenance, IReadOnlyList<ObjectId> roots, TreeReach reach)
+	{
+		if (ContractChecks.Unwrap(maintenance) is not ITreeStore store)
+		{
+			return true;
+		}
+
+		var trees = new Dictionary<ObjectId, Tree>();
+		var level = roots.Distinct().ToList();
+		while (level.Count > 0)
+		{
+			var found = HeldTrees(store, level);
+			foreach (var (id, tree) in found)
+			{
+				trees[id] = tree;
+			}
+
+			level = found.Values.SelectMany(tree => tree.Entries).Where(entry => entry.Kind == EntryKind.Tree && !trees.ContainsKey(entry.Id))
+				.Select(entry => entry.Id).Distinct().ToList();
+		}
+
+		var leaves = trees.Values.SelectMany(tree => tree.Entries).Where(entry => entry.Kind != EntryKind.Tree).Select(entry => entry.Leaf).ToHashSet();
+		return reach.Trees.SetEquals(trees.Keys) && leaves.SetEquals(reach.Leaves) && reach.Leaves.Count == leaves.Count;
+	}
+
+	// --- Workspace registry --------------------------------------------------------------------------------------------
+
+	public static IReadOnlyList<WorkspaceSummary> Workspaces(IWorkspaceIndex index, bool open) =>
+		Wait(index.ListAsync(open, int.MaxValue, null, CancellationToken.None));
+
+	/// <summary>Every workspace the registry holds, open and closed.</summary>
+	public static IReadOnlyList<WorkspaceSummary> AllWorkspaces(IWorkspaceIndex index) => [.. Workspaces(index, true), .. Workspaces(index, false)];
+
+	public static WorkspaceSummary? Row(IWorkspaceIndex index, string id) => Wait(index.GetAsync([id], CancellationToken.None)).FirstOrDefault();
+
+	public static ObjectId? RowHead(IWorkspaceIndex index, string id) => Row(index, id)?.Head;
+
+	public static ObjectId? RowCandidate(IWorkspaceIndex index, string id) => Row(index, id)?.Candidate;
+
+	public static int RowCount(IWorkspaceIndex index) => AllWorkspaces(index).Count;
+
+	public static ObjectId? IdOf(CandidateSummary? candidate) => candidate?.Id;
+
+	/// <summary>Whether a row is <paramref name="expected"/> with its candidate set to <paramref name="candidate"/>.</summary>
+	public static bool IsRow(WorkspaceSummary? row, WorkspaceSummary expected, ObjectId? candidate) => row is not null && row == expected with { Candidate = candidate };
+
+	public static bool OldestFirst(IReadOnlyList<WorkspaceSummary> list) =>
+		list.Zip(list.Skip(1)).All(pair => pair.First.Created < pair.Second.Created
+			|| (pair.First.Created == pair.Second.Created && string.CompareOrdinal(pair.First.Id, pair.Second.Id) < 0));
+
+	public static bool NewestFirst(IReadOnlyList<WorkspaceSummary> list) =>
+		list.Zip(list.Skip(1)).All(pair => pair.First.Created > pair.Second.Created
+			|| (pair.First.Created == pair.Second.Created && string.CompareOrdinal(pair.First.Id, pair.Second.Id) > 0));
+
+	public static bool DistinctIds(IEnumerable<WorkspaceSummary> list) => list.Select(summary => summary.Id).Distinct().Count() == list.Count();
+
+	/// <summary>What a reference may mean: a workspace named exactly so, or an open one whose id or name starts with it.</summary>
+	public static bool Matches(WorkspaceSummary summary, string reference) =>
+		summary.Name == reference || (summary.IsOpen && (summary.Id.StartsWith(reference, StringComparison.Ordinal) || summary.Name.StartsWith(reference, StringComparison.Ordinal)));
+
+	public static bool SameIds(IEnumerable<string> a, IEnumerable<string> b) => a.ToHashSet().SetEquals(b);
+
+	/// <summary>Whether the stale workspaces are open ones, in the registry's oldest-first order, and include every open one without a candidate.</summary>
+	public static bool StaleWellFormed(IWorkspaceIndex index, IReadOnlyList<string> stale)
+	{
+		var open = Workspaces(index, true);
+		var order = open.Select((summary, position) => (summary.Id, position)).ToDictionary(pair => pair.Id, pair => pair.position);
+		return stale.All(order.ContainsKey) && stale.Zip(stale.Skip(1)).All(pair => order[pair.First] < order[pair.Second])
+			&& open.Where(summary => summary.Candidate is null).All(summary => stale.Contains(summary.Id));
+	}
+
+	/// <summary>Whether no workspace is listed both open and closed, and each list holds only its kind.</summary>
+	public static bool RegistryConsistent(IWorkspaceIndex index)
+	{
+		var open = Workspaces(index, true);
+		var closed = Workspaces(index, false);
+		return open.All(summary => summary.IsOpen) && closed.All(summary => !summary.IsOpen) && DistinctIds([.. open, .. closed]);
+	}
+
 	// --- Chunks --------------------------------------------------------------------------------------------------------
 
 	/// <summary>Whether chunks tile a buffer: from offset 0, each starting where the last ended, none empty, to its end.</summary>

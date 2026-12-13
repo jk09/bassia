@@ -1,31 +1,39 @@
+#define CONTRACTS_FULL
 namespace Bassia.Core.Storage;
 
 using System.Collections.Concurrent;
+using System.Diagnostics.Contracts;
 using Bassia.Core.Model;
 
 /// <summary>
 /// Tree objects (directories) as structure rather than bytes. A relational implementation answers a path lookup, a
 /// subtree walk or a reachability question in one query instead of one blob read per directory. Ids are those of the
-/// canonical encoding (<see cref="ObjectCodec"/>), so a tree has the same id wherever it is kept.
+/// canonical encoding (<see cref="ObjectCodec"/>), so a tree has the same id wherever it is kept. Contracts <c>TS-*</c>
+/// in <see cref="TreeStoreContracts"/> (catalog: <c>docs/contracts.md</c>).
 /// </summary>
+[ContractClass(typeof(TreeStoreContracts))]
 public interface ITreeStore
 {
 	/// <summary>Which of the trees are stored.</summary>
+	[Pure]
 	ValueTask<IReadOnlyList<bool>> HasAsync(IReadOnlyList<ObjectId> ids, CancellationToken ct = default);
 
 	/// <summary>The stored trees among <paramref name="ids"/>; ids it lacks are left out.</summary>
+	[Pure]
 	Task<IReadOnlyDictionary<ObjectId, Tree>> GetManyAsync(IReadOnlyList<ObjectId> ids, CancellationToken ct = default);
 
 	/// <summary>
 	/// <paramref name="root"/> and the trees below it down to <paramref name="depth"/> levels (0: the root alone), at most
 	/// <paramref name="limit"/> trees. Equal subtrees are returned once.
 	/// </summary>
+	[Pure]
 	Task<IReadOnlyDictionary<ObjectId, Tree>> GetSubtreesAsync(ObjectId root, int depth, int limit, CancellationToken ct = default);
 
 	/// <summary>
 	/// The trees along a path: <paramref name="root"/>, then the subtree named by each of <paramref name="names"/> in turn,
 	/// stopping where a name is absent or not a directory. A lookup at any depth is one call.
 	/// </summary>
+	[Pure]
 	Task<IReadOnlyDictionary<ObjectId, Tree>> GetPathAsync(ObjectId root, IReadOnlyList<string> names, CancellationToken ct = default);
 
 	/// <summary>Stores trees, idempotently. Each id must be the hash of the tree's canonical encoding.</summary>
@@ -38,10 +46,15 @@ public sealed record TreeInfo(ObjectId Id, DateTimeOffset Written);
 /// <summary>Everything reachable from some trees: the trees themselves and the entries that are not trees.</summary>
 public sealed record TreeReach(HashSet<ObjectId> Trees, List<Leaf> Leaves);
 
-/// <summary>What garbage collection, scrubbing and migration need of a tree store besides reading and writing.</summary>
+/// <summary>
+/// What garbage collection, scrubbing and migration need of a tree store besides reading and writing. Contracts
+/// <c>TM-*</c> in <see cref="TreeStoreMaintenanceContracts"/>.
+/// </summary>
+[ContractClass(typeof(TreeStoreMaintenanceContracts))]
 public interface ITreeStoreMaintenance
 {
 	/// <summary>The trees reachable from <paramref name="roots"/> (roots included) and their non-directory entries, computed by the store.</summary>
+	[Pure]
 	Task<TreeReach> ReachAsync(IReadOnlyList<ObjectId> roots, CancellationToken ct = default);
 
 	IAsyncEnumerable<TreeInfo> ListAsync(CancellationToken ct = default);

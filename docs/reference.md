@@ -888,7 +888,7 @@ Bassia has five projects; each depends only on the ones before it.
      `IViewStore` (heads moved by compare-and-swap), `IPathIndex` (mainline's path versions by seq), `ILeaseStore`
      (leases with fencing tokens) and `IWorkspaceIndex` (the workspace registry, below) - with in-memory implementations, the local-disk blob store (`DiskObjectStore`) and
      decorators (caching, counting, verifying).
-   - `Contracts`: the traits and the rule interfaces (`IPathNames`, `ILeaseRules`, `IChunker`, behind the `PathNames`
+   - `Contracts`: the traits (the workspace registry and tree store included) and the rule interfaces (`IPathNames`, `ILeaseRules`, `IChunker`, behind the `PathNames`
      and `LeaseRules` facades) carry Design-by-Contract clauses checked by ContractCheck's `DispatchProxy`, each with an
      identifier (`VS-3`, `LR-7`, ...); `ContractChecks.Wrap` turns them on with `BASSIA_CONTRACTS=1` (or
      `sequential`). See
@@ -1050,8 +1050,8 @@ dotnet test
 Everything runs without a network or a cloud account; the tests that start a server need a PostgreSQL.
 
 `Bassia.Core.PropertyTests` (xUnit v3, FsCheck 3) checks the contracts of [contracts.md](contracts.md): FsCheck
-generates calls - single ones and sequences over the memory stores, the disk store and the path, lease and chunking
-rules - and ContractCheck's proxies check every precondition, postcondition and invariant on each. It needs neither
+generates calls - single ones and sequences over the memory stores, the workspace registry, the tree stores, the disk
+store and the path, lease and chunking rules - and ContractCheck's proxies check every precondition, postcondition and invariant on each. It needs neither
 PostgreSQL nor a network. `BASSIA_CONTRACTS=1` checks the contracts over each call's arguments and result in any other
 test run (`sequential` also those that read the store again, for a single writer).
 
