@@ -54,6 +54,7 @@ is one to report:
 | LR | `ILeaseRules` | "Leases"; `LeaseRuleSet` (hierarchical X / IX locking) |
 | PN | `IPathNames` | `PathNames` (canonical repository paths); "Concepts" |
 | CH | `IChunker` | `Chunker`, `ChunkParameters`; "Architecture" (FastCDC) |
+| LP | loops (`ContractChecks.Loop`) | the loop's method: `Chunker.Split`, `PathNameRules.Ancestors`, `LineDiff.Matches` |
 
 ## Catalog
 
@@ -246,6 +247,27 @@ is one to report:
 | CH-3 | post | always | `Cut` | a cut falls after the smallest chunk and at or before the largest chunk and the end of the data |
 | CH-4 | post | always | `Split` | the chunks tile the buffer: from 0, contiguous, none empty, to its end |
 | CH-5 | post | always | `Split` | every chunk is the cut at its offset: cut points depend only on the content from there |
+
+### LP - loop invariants and variants
+
+Eiffel loop contracts inside method bodies (ContractCheck `Dbc.Loop`, through `ContractChecks.Loop()`): the invariants
+hold on entry and after every iteration, the variant stays non-negative and decreases with every iteration. Checked
+when `BASSIA_CONTRACTS` is on (or `ContractChecks.Enabled` / `Sequential`), never evaluated otherwise; a failure is a
+`ContractViolationException` of kind `Invariant` whose contract text starts with `loop invariant` or `loop variant`.
+
+| Id | Kind | Checked | Loop | Spec |
+| --- | --- | --- | --- | --- |
+| LP-1 | loop invariant | always | `Chunker.Split` | the chunks so far tile the buffer up to the offset |
+| LP-2 | loop variant | always | `Chunker.Split` | every cut moves the offset forward, so the split ends |
+| LP-3 | loop invariant | always | `PathNameRules.Ancestors` | the ancestors so far are one per name above the prefix |
+| LP-4 | loop invariant | always | `PathNameRules.Ancestors` | the last ancestor is the first names of the prefix, each with its slash |
+| LP-5 | loop invariant | always | `LineDiff.Matches` (common prefix) | the common prefix fits both texts |
+| LP-6 | loop invariant | always | `LineDiff.Matches` (common prefix) | the lines of the common prefix match |
+| LP-7 | loop invariant | always | `LineDiff.Matches` (common suffix) | the common suffix fits both texts after the common prefix |
+| LP-8 | loop invariant | always | `LineDiff.Matches` (common suffix) | the lines of the common suffix match |
+| LP-9 | loop variant | always | `PathNameRules.Ancestors` | one ancestor per iteration until the prefix's parent |
+| LP-10 | loop variant | always | `LineDiff.Matches` (common prefix) | the common prefix grows by one line per iteration |
+| LP-11 | loop variant | always | `LineDiff.Matches` (common suffix) | the common suffix grows by one line per iteration |
 
 ### Retired
 

@@ -1,6 +1,7 @@
 namespace Bassia.Core.Model;
 
 using System.Numerics;
+using Bassia.Core.Contracts;
 
 /// <summary>Content-defined chunking parameters: the smallest, average and largest chunk.</summary>
 public sealed record ChunkParameters(int Min, int Average, int Max)
@@ -86,11 +87,16 @@ public sealed class Chunker : IChunker
 	public IEnumerable<(int Offset, int Length)> Split(ReadOnlyMemory<byte> data)
 	{
 		var offset = 0;
+		var loop = ContractChecks.Loop()
+			.Invariant(() => 0 <= offset && offset <= data.Length, "LP-1: the chunks so far tile the buffer up to the offset")
+			.Variant(() => data.Length - offset, "LP-2: every cut moves the offset forward, so the split ends")
+			.Start();
 		while (offset < data.Length)
 		{
 			var length = Cut(data.Span[offset..]);
 			yield return (offset, length);
 			offset += length;
+			loop.Step();
 		}
 	}
 

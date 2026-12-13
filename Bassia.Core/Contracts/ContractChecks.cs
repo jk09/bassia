@@ -46,6 +46,17 @@ public static class ContractChecks
 		return proxy;
 	}
 
+	/// <summary>
+	/// The contract of a loop - Eiffel's loop invariants and loop variant (<see cref="Dbc.Loop(bool, string, string, int)"/>),
+	/// checked when <see cref="Enabled"/> or <see cref="Sequential"/> is on and never evaluated otherwise. Declare the
+	/// clauses, call <see cref="LoopContract.Start"/> before the loop and <see cref="LoopContract.Step"/> at the end of
+	/// each iteration. Tags carry the clause's identifier (<c>LP-*</c> in <c>docs/contracts.md</c>).
+	/// </summary>
+	public static LoopContract Loop(
+		[CallerMemberName] string member = "",
+		[CallerFilePath] string file = "",
+		[CallerLineNumber] int line = 0) => Dbc.Loop(Enabled || Sequential, member, file, line);
+
 	/// <summary>The object a proxy made by <see cref="Wrap{T}"/> checks, or <paramref name="value"/> itself.</summary>
 	public static object Unwrap(object value) => Targets.TryGetValue(value, out var target) ? target : value;
 

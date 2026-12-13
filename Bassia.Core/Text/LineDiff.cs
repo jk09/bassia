@@ -1,6 +1,8 @@
 namespace Bassia.Core.Text;
 
+using System.Diagnostics.Contracts;
 using System.Text;
+using Bassia.Core.Contracts;
 
 /// <summary>A run of lines the two sides share (<see cref="Equal"/>) or that only one side has.</summary>
 public sealed record DiffOp(DiffOpKind Kind, int OldStart, int OldCount, int NewStart, int NewCount);
@@ -60,15 +62,28 @@ public static class LineDiff
 	public static IReadOnlyList<(int Old, int New)> Matches(IReadOnlyList<string> a, IReadOnlyList<string> b)
 	{
 		var prefix = 0;
+		var shorter = Math.Min(a.Count, b.Count);
+		var prefixLoop = ContractChecks.Loop()
+			.Invariant(() => 0 <= prefix && prefix <= shorter, "LP-5: the common prefix fits both texts")
+			.Invariant(() => Contract.ForAll(0, prefix, line => a[line] == b[line]), "LP-6: the lines of the common prefix match")
+			.Variant(() => shorter - prefix, "LP-10: the common prefix grows by one line per iteration")
+			.Start();
 		while (prefix < a.Count && prefix < b.Count && a[prefix] == b[prefix])
 		{
 			prefix++;
+			prefixLoop.Step();
 		}
 
 		var suffix = 0;
+		var suffixLoop = ContractChecks.Loop()
+			.Invariant(() => 0 <= suffix && suffix <= shorter - prefix, "LP-7: the common suffix fits both texts after the common prefix")
+			.Invariant(() => Contract.ForAll(1, suffix + 1, back => a[a.Count - back] == b[b.Count - back]), "LP-8: the lines of the common suffix match")
+			.Variant(() => shorter - prefix - suffix, "LP-11: the common suffix grows by one line per iteration")
+			.Start();
 		while (suffix < a.Count - prefix && suffix < b.Count - prefix && a[a.Count - 1 - suffix] == b[b.Count - 1 - suffix])
 		{
 			suffix++;
+			suffixLoop.Step();
 		}
 
 		var result = new List<(int, int)>();
