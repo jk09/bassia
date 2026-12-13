@@ -1,6 +1,7 @@
 namespace Bassia.Tests;
 
 using System.Diagnostics;
+using Bassia.Core.Contracts;
 using Bassia.Core.Model;
 using Bassia.Core.Storage;
 using Bassia.Core.Version;
@@ -220,11 +221,11 @@ public sealed class WorkspaceIndexTests
 	{
 		var scanning = new TestRepo();
 		var scanned = new Repository(scanning.Objects, scanning.Views, scanning.Paths, scanning.Leases, TestRepo.SmallChunks, scanning.TreeStore);
-		Assert.IsType<ScanningWorkspaceIndex>(scanned.Workspaces);
+		Assert.IsType<ScanningWorkspaceIndex>(ContractChecks.Unwrap(scanned.Workspaces)); // behind a checking proxy with BASSIA_CONTRACTS set
 		var (_, scannedLanding) = await PopulateAsync(scanned, 6);
 
 		var indexed = new TestRepo();
-		Assert.IsType<MemoryWorkspaceIndex>(indexed.Repo.Workspaces);
+		Assert.IsType<MemoryWorkspaceIndex>(ContractChecks.Unwrap(indexed.Repo.Workspaces)); // behind a checking proxy with BASSIA_CONTRACTS set
 		var (_, indexedLanding) = await PopulateAsync(indexed.Repo, 6);
 
 		var expected = await DescribeAsync(scanned, scannedLanding);
@@ -482,7 +483,7 @@ public sealed class WorkspaceRegistryServerTests : IAsyncLifetime
 	{
 		using var connection = new ServerConnection(server.Address!, Token);
 		var old = Client(connection, false);
-		Assert.IsType<ScanningWorkspaceIndex>(old.Workspaces);
+		Assert.IsType<ScanningWorkspaceIndex>(ContractChecks.Unwrap(old.Workspaces)); // behind a checking proxy with BASSIA_CONTRACTS set
 		var service = new WorkspaceService(old);
 		var kept = await service.CreateAsync("old-kept", "bob");
 		var closed = await service.CreateAsync("old-closed", "bob");

@@ -76,10 +76,10 @@ and turns them into property tests; it is not on nuget.org yet.
   so a clause calling it would change what a delete with a cutoff keeps.
 - Registry repairs (`Record`, `Prune`) are property-tested in sequences of their own: a recorded row describes no head,
   and the swap clause WI-5 assumes the registry describes its heads.
-- Open conflict (reported, tests unchanged): `WorkspaceIndexTests.ARepositoryOnTheRegistry_AnswersWhatReadingEveryHeadAnswers`
-  and `WorkspaceRegistryServerTests.AnOlderClient_ThatListsHeads_StillWorks_AndTheServerRecordsWhatItMoves` assert
-  `IsType<ScanningWorkspaceIndex>(repo.Workspaces)`, which is the checking proxy when `BASSIA_CONTRACTS` is set. They
-  pass with checking off (the default, and CI).
+- Registry type assertions (user, 2026-12-13): `WorkspaceIndexTests.ARepositoryOnTheRegistry_AnswersWhatReadingEveryHeadAnswers`
+  (twice) and `WorkspaceRegistryServerTests.AnOlderClient_ThatListsHeads_StillWorks_AndTheServerRecordsWhatItMoves`
+  asserted the concrete type of `repo.Workspaces`, the checking proxy when `BASSIA_CONTRACTS` is set; they now
+  assert it of `ContractChecks.Unwrap(repo.Workspaces)`.
 - Identifiers: `<area>-<n>` per interface (`OS`, `OM`, `VS`, `PI`, `LS`, `WI`, `TS`, `TM`, `LR`, `PN`, `CH`), never reused; the catalog
   in `docs/contracts.md` maps each to its spec source.
 
@@ -100,4 +100,4 @@ and turns them into property tests; it is not on nuget.org yet.
 - `dotnet build Bassia.slnx`
 - `dotnet test Bassia.Core.PropertyTests` (three runs, fresh seeds)
 - `dotnet test Bassia.Tests` with and without `BASSIA_CONTRACTS=1` (needs `BASSIA_TEST_POSTGRES`): all pass without;
-  with it, all but the deliberate corruption in the scrub test (OS-7) and the two registry type assertions (above)
+  with it, all but the deliberate corruption in the scrub test (OS-7)
