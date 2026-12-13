@@ -33,6 +33,15 @@ A proxy implements only its contract interface. Optional capabilities of a store
 reaches the chunker as `IChunker`; `Chunker.Cut(ReadOnlySpan<byte>)` stays off the interface, since a proxy cannot pass
 a `ref struct`, and `ObjectAccess.Identify` uses the chunker directly.
 
+### Known failures with checking on
+
+`dotnet test Bassia.Tests` with `BASSIA_CONTRACTS=1` reports these, and only these, as contract violations; any other
+is one to report:
+
+| Test | Clause | Why |
+| --- | --- | --- |
+| `LandingTests.GarbageCollection_SweepsUnreachableOldBlobs_AndPrunesClosedWorkspaces` | OS-7 | It corrupts a blob on purpose for the scrubber to find; the contract reports the corrupt store first. |
+
 ## Sources
 
 | Area | Interface | Specified by |
