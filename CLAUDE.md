@@ -48,6 +48,23 @@ Before each agentic run, create a specification and base all following work on i
 
 Do **not** create a specification for minor tasks that can be resolved quickly and pushed straight to `main` (e.g. typo fixes, small doc or instruction edits, one-line bug fixes, trivial tooling tweaks). Use `n/a` as the spec reference for those.
 
+### Contracts and property tests
+
+Every agentic run that changes code ships contracts and property tests with it, and checks that it breaks none of
+the existing contracts. Follow the `dbc-property-tests` skill
+(`external/ContractExpressions/.claude/skills/dbc-property-tests/SKILL.md`):
+
+1. Add Design-by-Contract clauses for the behaviour the run adds or changes: `Dbc.Def` in the interface's
+   `[ContractClassFor]` class, each message `<id>: <short spec>` with a new identifier (numbers are never reused). A
+   concrete class gets an interface so its contracts can be checked. List each clause in `docs/contracts.md`.
+2. Add FsCheck properties for those clauses to `Bassia.Core.PropertyTests`: single calls, and call sequences for
+   stateful types.
+3. Verify the change against the existing contracts. Run `dotnet test Bassia.Core.PropertyTests` three times (fresh
+   seeds), and `dotnet test Bassia.Tests` once with checking off and once with `BASSIA_CONTRACTS=1`. With checking
+   on, a failure other than the known ones (`docs/contracts.md`) is a violation.
+4. Report every violation with its counterexample, and leave it failing until the user decides: fix the code, change
+   the contract, or pin it as a known defect. Never weaken or delete a clause or an existing test to get green.
+
 ### Running it locally
 
 To see a change running, start the dev stack with `/bassia-dev` (`pwsh scripts/bassia-local-cloud.ps1 dev-up`). It
