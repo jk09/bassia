@@ -2,6 +2,7 @@ namespace Bassia.Core.Model;
 
 using System.Text;
 using System.Text.RegularExpressions;
+using Bassia.Core.Contracts;
 
 /// <summary>
 /// Repository paths: forward-slash separated, relative to the root, without a leading or trailing slash. The root is
@@ -94,11 +95,19 @@ public sealed class PathNameRules : IPathNames
 	{
 		var parts = Split(prefix.TrimEnd('/'));
 		var current = "";
+		var index = 0;
+		var loop = ContractChecks.Loop()
+			.Invariant(() => 0 <= index && index <= Math.Max(0, parts.Length - 1), "LP-3: the ancestors so far are one per name above the prefix")
+			.Invariant(() => current == string.Concat(parts.Take(index).Select(part => part + "/")), "LP-4: the last ancestor is the first names of the prefix, each with its slash")
+			.Variant(() => Math.Max(0, parts.Length - 1) - index, "LP-9: one ancestor per iteration until the prefix's parent")
+			.Start();
 		yield return "";
-		for (var index = 0; index < parts.Length - 1; index++)
+		while (index < parts.Length - 1)
 		{
 			current += parts[index] + "/";
+			index++;
 			yield return current;
+			loop.Step();
 		}
 	}
 }
