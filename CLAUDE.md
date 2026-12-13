@@ -27,6 +27,9 @@ remote implementations of the traits. See "Architecture" in `docs/reference.md`.
 PostgreSQL, the local-disk blob store or S3 via the AWS SDK, OpenTelemetry metrics), a local PostgreSQL for local monorepos, and Bassia Studio (ASP.NET Core Blazor Server), the web UI over a server's API.
 BLAKE3 (`Blake3` package) and canonical CBOR (`System.Formats.Cbor`) define object ids. A separately installed `git` is
 needed only for `bassia import` and `bassia export`; weave's `weave-driver` is the default semantic merge driver.
+The storage traits and the path, lease and chunking rules carry Design-by-Contract clauses (ContractCheck, a git submodule
+in `external/ContractExpressions`; catalog in `docs/contracts.md`): a changed guarantee changes its clause, and
+`Bassia.Core.PropertyTests` (FsCheck) checks them.
 Tests (xUnit) run without a network or a cloud account but need a local PostgreSQL (`BASSIA_TEST_POSTGRES`):
 local monorepos, `bassia-server` and the tree store keep their state there.
 `Bassia.Scenarios` drives the `bassia` command line by user scenario (trait `Scenario`) against a server on memory blobs

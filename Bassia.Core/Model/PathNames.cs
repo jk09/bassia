@@ -6,15 +6,47 @@ using System.Text.RegularExpressions;
 /// <summary>
 /// Repository paths: forward-slash separated, relative to the root, without a leading or trailing slash. The root is
 /// the empty string. Names are case-sensitive bytes; two paths that differ only by case are refused at snapshot because
-/// Windows directories cannot hold both.
+/// Windows directories cannot hold both. The rules are <see cref="IPathNames"/> (contracts <c>PN-*</c>); this facade
+/// forwards to <see cref="Rules"/>, which checks them when <see cref="Contracts.ContractChecks.Enabled"/>.
 /// </summary>
 public static class PathNames
 {
-	public static bool IsValidName(string name) =>
-		name.Length > 0 && name is not ("." or "..") && name.IndexOfAny(['/', '\\', '\0']) < 0;
+	/// <summary>The path rules every caller goes through: <see cref="PathNameRules"/>, behind a checking proxy when contracts are on.</summary>
+	public static IPathNames Rules { get; } = Contracts.ContractChecks.Wrap<IPathNames>(new PathNameRules());
+
+	public static bool IsValidName(string name) => Rules.IsValidName(name);
 
 	/// <summary>A user-supplied path made canonical: backslashes become slashes, surrounding slashes and "./" go.</summary>
-	public static string Normalize(string path)
+	public static string Normalize(string path) => Rules.Normalize(path);
+
+	public static string[] Split(string path) => Rules.Split(path);
+
+	public static string Join(string parent, string name) => Rules.Join(parent, name);
+
+	public static string Parent(string path) => Rules.Parent(path);
+
+	public static string Name(string path) => Rules.Name(path);
+
+	/// <summary>Whether <paramref name="path"/> is <paramref name="prefix"/> itself or inside it. The root contains everything.</summary>
+	public static bool IsUnder(string path, string prefix) => Rules.IsUnder(path, prefix);
+
+	/// <summary>Whether two prefixes overlap: one contains the other.</summary>
+	public static bool Overlap(string a, string b) => Rules.Overlap(a, b);
+
+	/// <summary>A prefix in its canonical form for leases and policies: normalized, ending with "/" unless it is the root.</summary>
+	public static string Prefix(string prefix) => Rules.Prefix(prefix);
+
+	/// <summary>The ancestors of a prefix, root first, excluding the prefix itself ("a/b/" gives "", "a/").</summary>
+	public static IEnumerable<string> Ancestors(string prefix) => Rules.Ancestors(prefix);
+}
+
+/// <summary>The implementation of <see cref="IPathNames"/>; callers use the <see cref="PathNames"/> facade.</summary>
+public sealed class PathNameRules : IPathNames
+{
+	public bool IsValidName(string name) =>
+		name.Length > 0 && name is not ("." or "..") && name.IndexOfAny(['/', '\\', '\0']) < 0;
+
+	public string Normalize(string path)
 	{
 		var parts = path.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries).Where(part => part != ".").ToList();
 		foreach (var part in parts)
@@ -28,41 +60,37 @@ public static class PathNames
 		return string.Join('/', parts);
 	}
 
-	public static string[] Split(string path) => path.Length == 0 ? [] : path.Split('/');
+	public string[] Split(string path) => path.Length == 0 ? [] : path.Split('/');
 
-	public static string Join(string parent, string name) => parent.Length == 0 ? name : parent + "/" + name;
+	public string Join(string parent, string name) => parent.Length == 0 ? name : parent + "/" + name;
 
-	public static string Parent(string path)
+	public string Parent(string path)
 	{
 		var slash = path.LastIndexOf('/');
 		return slash < 0 ? "" : path[..slash];
 	}
 
-	public static string Name(string path)
+	public string Name(string path)
 	{
 		var slash = path.LastIndexOf('/');
 		return slash < 0 ? path : path[(slash + 1)..];
 	}
 
-	/// <summary>Whether <paramref name="path"/> is <paramref name="prefix"/> itself or inside it. The root contains everything.</summary>
-	public static bool IsUnder(string path, string prefix)
+	public bool IsUnder(string path, string prefix)
 	{
 		prefix = prefix.TrimEnd('/');
 		return prefix.Length == 0 || path == prefix || path.StartsWith(prefix + "/", StringComparison.Ordinal);
 	}
 
-	/// <summary>Whether two prefixes overlap: one contains the other.</summary>
-	public static bool Overlap(string a, string b) => IsUnder(a, b) || IsUnder(b, a);
+	public bool Overlap(string a, string b) => IsUnder(a, b) || IsUnder(b, a);
 
-	/// <summary>A prefix in its canonical form for leases and policies: normalized, ending with "/" unless it is the root.</summary>
-	public static string Prefix(string prefix)
+	public string Prefix(string prefix)
 	{
 		var normalized = Normalize(prefix);
 		return normalized.Length == 0 ? "" : normalized + "/";
 	}
 
-	/// <summary>The ancestors of a prefix, root first, excluding the prefix itself ("a/b/" gives "", "a/").</summary>
-	public static IEnumerable<string> Ancestors(string prefix)
+	public IEnumerable<string> Ancestors(string prefix)
 	{
 		var parts = Split(prefix.TrimEnd('/'));
 		var current = "";

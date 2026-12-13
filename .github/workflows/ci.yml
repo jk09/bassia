@@ -54,6 +54,8 @@ jobs:
       BASSIA_SCENARIO_REQUIRE: ${{ secrets.ANTHROPIC_API_KEY != '' && 'postgres,git,network,lazy,semantic,claude' || 'postgres,git,network,lazy,semantic' }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: true
 
       - name: Install FUSE 3 (lazy workspace folders)
         run: |
@@ -133,6 +135,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: true
 
       - name: Install the .NET SDK (Windows)
         shell: pwsh
@@ -203,6 +207,8 @@ jobs:
       BASSIA_SCENARIO_REQUIRE: postgres,git,network,lazy,semantic
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: true
 
       - name: Install the .NET SDK (Windows)
         shell: pwsh
@@ -257,6 +263,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: true
 
       - name: Install the .NET SDK
         if: runner.os != 'Windows'
@@ -357,6 +365,8 @@ jobs:
             os: windows-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: true
 
       - name: Install the .NET SDK
         if: runner.os != 'Windows'
@@ -425,6 +435,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: true
 
       - uses: hashicorp/setup-terraform@v3
         with:
@@ -454,6 +466,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: true
 
       - name: Start the dev stack
         shell: pwsh

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    The version core: object model, encoding, chunking, the four storage traits and the operations over them.
+    The version core: object model, encoding, chunking, the storage traits (with their contracts) and the operations over them.
     It may not reference an HTTP client, a cloud SDK or a database driver (Bassia.Tests checks its references).
   -->
   <PropertyGroup>
@@ -15,6 +15,20 @@
     <PackageReference Include="Blake3" Version="3.0.2" />
     <PackageReference Include="System.Formats.Cbor" Version="10.0.14" />
     <PackageReference Include="Tomlyn.Signed" Version="2.10.1" />
+  </ItemGroup>
+
+  <!--
+    ContractCheck (jk09/ContractExpressions, a git submodule until it is on nuget.org): the contracts of the storage
+    traits and rule interfaces, checked by a DispatchProxy when BASSIA_CONTRACTS=1 (ContractChecks). The analyzer
+    reports invalid clauses at build time.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\external\ContractExpressions\ContractCheck\ContractCheck.csproj" />
+    <ProjectReference Include="..\external\ContractExpressions\ContractCheck.Analyzers\ContractCheck.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Bassia.Core.PropertyTests" />
   </ItemGroup>
 
 </Project>

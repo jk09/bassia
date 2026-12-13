@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- FsCheck property tests that use the ContractCheck contracts of Bassia.Core as their oracle (docs/contracts.md).
+       No PostgreSQL or network: they run over the memory stores and the rule implementations. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsContractPropertyTestProject>true</IsContractPropertyTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <Using Include="FsCheck" />
+    <Using Include="FsCheck.Fluent" />
+    <Using Include="FsCheck.Xunit" />
+    <Using Include="ContractCheck" />
+    <Using Include="ContractCheck.FsCheck" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="FsCheck.Xunit.v3" Version="3.3.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+    <PackageReference Include="xunit.v3" Version="3.2.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Bassia.Core\Bassia.Core.csproj" />
+    <ProjectReference Include="..\external\ContractExpressions\ContractCheck\ContractCheck.csproj" />
+    <ProjectReference Include="..\external\ContractExpressions\ContractCheck.FsCheck\ContractCheck.FsCheck.csproj" />
+    <ProjectReference Include="..\external\ContractExpressions\ContractCheck.Analyzers\ContractCheck.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>

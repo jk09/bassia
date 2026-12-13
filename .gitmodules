@@ -1,0 +1,3 @@
+[submodule "external/ContractExpressions"]
+	path = external/ContractExpressions
+	url = https://github.com/jk09/ContractExpressions.git

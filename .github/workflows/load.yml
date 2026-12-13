@@ -36,6 +36,8 @@ jobs:
       BASSIA_TEST_POSTGRES: Host=127.0.0.1;Port=5432;Username=postgres;Password=postgres;Database=postgres
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: true
 
       - name: Install the .NET SDK
         run: |
