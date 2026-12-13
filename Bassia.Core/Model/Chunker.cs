@@ -20,9 +20,10 @@ public sealed record ChunkParameters(int Min, int Average, int Max)
 /// <summary>
 /// FastCDC (Xia et al., 2016/2020) with normalized chunking: cut points depend only on content, so an edit moves only
 /// the chunks around it and a rewrite that keeps part of a file uploads only the new part. The gear table is derived
-/// from a fixed seed and must never change: it decides every chunk id ever stored.
+/// from a fixed seed and must never change: it decides every chunk id ever stored. Contracts <c>CH-*</c> on
+/// <see cref="IChunker"/>.
 /// </summary>
-public sealed class Chunker
+public sealed class Chunker : IChunker
 {
 	private static readonly ulong[] Gear = BuildGear();
 
@@ -78,6 +79,8 @@ public sealed class Chunker
 
 		return length;
 	}
+
+	int IChunker.Cut(ReadOnlyMemory<byte> data) => Cut(data.Span);
 
 	/// <summary>Every chunk of a whole buffer, as (offset, length).</summary>
 	public IEnumerable<(int Offset, int Length)> Split(ReadOnlyMemory<byte> data)

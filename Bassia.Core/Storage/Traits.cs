@@ -1,5 +1,7 @@
+#define CONTRACTS_FULL
 namespace Bassia.Core.Storage;
 
+using System.Diagnostics.Contracts;
 using Bassia.Core.Model;
 
 /// <summary>A byte range of an object: <see cref="Length"/> bytes from <see cref="Offset"/>.</summary>
@@ -14,15 +16,19 @@ public sealed record UploadTicket(ObjectId Id, Uri? Url, DateTimeOffset Expires)
 /// <summary>
 /// Immutable, content-addressed objects: chunks and the canonical encodings of structural objects, keyed by the hash of
 /// their bytes. Read-after-write per key is all an implementation must give; nothing ever needs a listing to find an
-/// object.
+/// object. Contracts <c>OS-*</c> in <see cref="ObjectStoreContracts"/> (catalog: <c>docs/contracts.md</c>).
 /// </summary>
+[ContractClass(typeof(ObjectStoreContracts))]
 public interface IObjectStore
 {
+	[Pure]
 	ValueTask<IReadOnlyList<bool>> HasAsync(IReadOnlyList<ObjectId> ids, CancellationToken ct = default);
 
+	[Pure]
 	ValueTask<ObjectStat?> StatAsync(ObjectId id, CancellationToken ct = default);
 
 	/// <summary>The object's bytes, or the given range of them; null when it is not stored.</summary>
+	[Pure]
 	ValueTask<ReadOnlyMemory<byte>?> ReadAsync(ObjectId id, ByteRange? range = null, CancellationToken ct = default);
 
 	/// <summary>Stores an object; idempotent. The id must be the hash of the bytes.</summary>
@@ -56,7 +62,11 @@ public interface IObjectPrefetcher
 /// <summary>A stored blob as maintenance sees it: id, length and when it was written.</summary>
 public sealed record BlobInfo(ObjectId Id, long Length, DateTimeOffset Written);
 
-/// <summary>What garbage collection and scrubbing need besides <see cref="IObjectStore"/>: listing and deleting.</summary>
+/// <summary>
+/// What garbage collection and scrubbing need besides <see cref="IObjectStore"/>: listing and deleting. Contracts
+/// <c>OM-*</c> in <see cref="ObjectStoreMaintenanceContracts"/>.
+/// </summary>
+[ContractClass(typeof(ObjectStoreMaintenanceContracts))]
 public interface IObjectStoreMaintenance
 {
 	IAsyncEnumerable<BlobInfo> ListAsync(CancellationToken ct = default);
@@ -104,9 +114,12 @@ public sealed record HeadUpdate(bool Success, ObjectId? Current);
 
 /// <summary>
 /// The only mutable pointers: named heads into the operation log. Each head moves by compare-and-swap alone.
+/// Contracts <c>VS-*</c> in <see cref="ViewStoreContracts"/>.
 /// </summary>
+[ContractClass(typeof(ViewStoreContracts))]
 public interface IViewStore
 {
+	[Pure]
 	ValueTask<ObjectId?> GetHeadAsync(HeadName name, CancellationToken ct = default);
 
 	/// <summary>Atomic compare-and-swap; on a stale <paramref name="expected"/> it returns the current head instead of failing.</summary>
@@ -138,16 +151,20 @@ public sealed record MainlineEntry(long Seq, ObjectId Operation, ObjectId View, 
 /// <summary>
 /// Mainline's path index: for every file path, its versions by seq, and for every seq its landing (the mainline
 /// index). Derived from trees and rebuildable from the operation log; only the landing service applies changes to it.
+/// Contracts <c>PI-*</c> in <see cref="PathIndexContracts"/>.
 /// </summary>
+[ContractClass(typeof(PathIndexContracts))]
 public interface IPathIndex
 {
 	/// <summary>The latest version of a path at or before <paramref name="seq"/>, or null if it never existed by then.</summary>
+	[Pure]
 	ValueTask<PathVersion?> GetAsync(string path, long seq, CancellationToken ct = default);
 
 	/// <summary>
 	/// <see cref="GetAsync"/> for many paths at once, in order (a landing asks about every path it touched). Stores
 	/// answer it in few round trips; this default asks one path at a time.
 	/// </summary>
+	[Pure]
 	async ValueTask<IReadOnlyList<PathVersion?>> GetManyAsync(IReadOnlyList<string> paths, long seq, CancellationToken ct = default)
 	{
 		var versions = new PathVersion?[paths.Count];
@@ -172,18 +189,22 @@ public interface IPathIndex
 	ValueTask ApplyAsync(long seq, IReadOnlyList<PathChange> changes, MainlineEntry? entry = null, CancellationToken ct = default);
 
 	/// <summary>The landing at <paramref name="seq"/>, or null when the index does not hold it (not backfilled yet, or beyond mainline).</summary>
+	[Pure]
 	ValueTask<MainlineEntry?> GetEntryAsync(long seq, CancellationToken ct = default);
 
 	/// <summary>The landings at or below <paramref name="fromSeq"/> that the index holds, newest first, at most <paramref name="count"/>.</summary>
+	[Pure]
 	Task<IReadOnlyList<MainlineEntry>> ListEntriesAsync(long fromSeq, int count, CancellationToken ct = default);
 
 	/// <summary>Records landings of seqs applied before the index kept them (backfill); those it holds are left as they are.</summary>
 	ValueTask RecordEntriesAsync(IReadOnlyList<MainlineEntry> entries, CancellationToken ct = default);
 
 	/// <summary>How many landings the index holds: mainline's seq + 1 once every seq from 0 is there.</summary>
+	[Pure]
 	ValueTask<long> EntryCountAsync(CancellationToken ct = default);
 
 	/// <summary>The highest seq applied so far (0 when none).</summary>
+	[Pure]
 	ValueTask<long> IndexedSeqAsync(CancellationToken ct = default);
 }
 
@@ -206,7 +227,8 @@ public sealed record LeaseResult(Lease? Lease, IReadOnlyList<Lease> Blocking)
 	public bool Granted => Lease is not null;
 }
 
-/// <summary>Advisory path leases with fencing tokens.</summary>
+/// <summary>Advisory path leases with fencing tokens. Contracts <c>LS-*</c> in <see cref="LeaseStoreContracts"/>.</summary>
+[ContractClass(typeof(LeaseStoreContracts))]
 public interface ILeaseStore
 {
 	ValueTask<LeaseResult> AcquireAsync(LeaseRequest request, CancellationToken ct = default);
@@ -217,9 +239,11 @@ public interface ILeaseStore
 	ValueTask ReleaseAsync(string id, long token, CancellationToken ct = default);
 
 	/// <summary>The live leases (not expired), optionally only those overlapping a prefix.</summary>
+	[Pure]
 	ValueTask<IReadOnlyList<Lease>> ListAsync(string? prefix = null, CancellationToken ct = default);
 
 	/// <summary>A live lease by id, or null.</summary>
+	[Pure]
 	ValueTask<Lease?> GetAsync(string id, CancellationToken ct = default);
 }
 

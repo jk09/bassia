@@ -1,5 +1,7 @@
+#define CONTRACTS_FULL
 namespace Bassia.Core.Storage;
 
+using System.Diagnostics.Contracts;
 using Bassia.Core.Model;
 
 /// <summary>A workspace as the index knows it: what its record said at <see cref="Head"/>, and its reconciled candidate, if any.</summary>
@@ -39,8 +41,10 @@ public sealed record CandidateSummary(ObjectId Id, ObjectId Base, ObjectId Worki
 /// candidate (<c>rc/&lt;id&gt;</c>) the paths its workspace touches - so workspaces are listed, found by name and found
 /// by the paths a landing changed without reading the operation behind every head. It is derived from the heads and
 /// the objects they point at and can be rebuilt from them; it moves the workspace and candidate heads itself, so a
-/// head and its row change together.
+/// head and its row change together. Contracts <c>WI-*</c> in <see cref="WorkspaceIndexContracts"/> (catalog:
+/// <c>docs/contracts.md</c>).
 /// </summary>
+[ContractClass(typeof(WorkspaceIndexContracts))]
 public interface IWorkspaceIndex
 {
 	/// <summary>Compare-and-swap of the head <c>ws/&lt;id&gt;</c> to <paramref name="next"/>'s head, recording the summary with it. A workspace that is no longer open loses its touched paths.</summary>
@@ -59,15 +63,18 @@ public interface IWorkspaceIndex
 	/// Open workspaces, oldest first (<paramref name="open"/>), or closed ones, newest first, created before
 	/// <paramref name="before"/> when it is given; at most <paramref name="limit"/>.
 	/// </summary>
+	[Pure]
 	Task<IReadOnlyList<WorkspaceSummary>> ListAsync(bool open, int limit = int.MaxValue, DateTimeOffset? before = null, CancellationToken ct = default);
 
 	/// <summary>The workspaces with these ids; unknown ids are left out.</summary>
+	[Pure]
 	Task<IReadOnlyList<WorkspaceSummary>> GetAsync(IReadOnlyList<string> ids, CancellationToken ct = default);
 
 	/// <summary>
 	/// What a reference to a workspace may mean, oldest first: every workspace named exactly <paramref name="reference"/>,
 	/// and the open workspaces whose id or name starts with it.
 	/// </summary>
+	[Pure]
 	Task<IReadOnlyList<WorkspaceSummary>> FindAsync(string reference, CancellationToken ct = default);
 
 	/// <summary>
@@ -75,9 +82,11 @@ public interface IWorkspaceIndex
 	/// a candidate, with a candidate for other commits, or with a touched path (or <paramref name="policyPath"/>) that
 	/// changed on mainline after their candidate's seq, up to <paramref name="seq"/>.
 	/// </summary>
+	[Pure]
 	Task<IReadOnlyList<string>> StaleAsync(long seq, string policyPath, CancellationToken ct = default);
 
 	/// <summary>The workspace and candidate heads the index does not describe as they are now (after a crash, an older build, or before the first backfill).</summary>
+	[Pure]
 	Task<IReadOnlyList<(HeadName Name, ObjectId Head)>> UnindexedAsync(CancellationToken ct = default);
 
 	/// <summary>Records what a head says without moving it (backfill and repair): a workspace and, when it has one, its candidate.</summary>

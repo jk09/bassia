@@ -107,7 +107,14 @@ public sealed class DiskObjectStore(string root) : IObjectStore, IObjectStoreMai
 
 	public ValueTask DeleteAsync(ObjectId id, CancellationToken ct = default)
 	{
-		File.Delete(PathOf(id));
+		// Deleting an object that is not stored is a no-op (OM-2), even when its fan-out folder was never made.
+		var path = PathOf(id);
+		if (File.Exists(path))
+		{
+			File.Delete(path);
+		}
+
+
 		return ValueTask.CompletedTask;
 	}
 }
@@ -143,7 +150,7 @@ public sealed class CachingObjectStore(IObjectStore cache, IObjectStore remote) 
 		}
 
 		var remaining = new HashSet<ObjectId>(missing);
-		if (remote is IObjectBatchReader batches)
+		if (Contracts.ContractChecks.Capability<IObjectBatchReader>(remote) is { } batches)
 		{
 			foreach (var part in missing.Chunk(500))
 			{
@@ -166,7 +173,7 @@ public sealed class CachingObjectStore(IObjectStore cache, IObjectStore remote) 
 
 	public async Task PutManyAsync(IReadOnlyList<(ObjectId Id, ReadOnlyMemory<byte> Bytes)> objects, CancellationToken ct = default)
 	{
-		if (remote is IObjectBatchWriter batches)
+		if (Contracts.ContractChecks.Capability<IObjectBatchWriter>(remote) is { } batches)
 		{
 			await batches.PutManyAsync(objects, ct);
 		}

@@ -1,5 +1,6 @@
 namespace Bassia.Core.Version;
 
+using Bassia.Core.Contracts;
 using Bassia.Core.Model;
 using Bassia.Core.Storage;
 
@@ -49,14 +50,15 @@ public sealed class Repository
 	public Repository(IObjectStore objects, IViewStore views, IPathIndex paths, ILeaseStore leases, ChunkParameters? chunks = null, ITreeStore? trees = null,
 		IWorkspaceIndex? workspaces = null)
 	{
-		Store = objects;
-		Views = views;
-		Paths = paths;
-		Leases = leases;
-		Objects = new ObjectAccess(objects, chunks, trees);
+		// Behind contract-checking proxies when BASSIA_CONTRACTS=1 (docs/contracts.md); the stores themselves otherwise.
+		Store = ContractChecks.Wrap(objects);
+		Views = ContractChecks.Wrap(views);
+		Paths = ContractChecks.Wrap(paths);
+		Leases = ContractChecks.Wrap(leases);
+		Objects = new ObjectAccess(Store, chunks, trees);
 		Trees = new Trees(Objects);
 		Diffs = new Diffs(Trees);
-		Workspaces = workspaces ?? new ScanningWorkspaceIndex(views, Objects, paths);
+		Workspaces = ContractChecks.Wrap(workspaces ?? new ScanningWorkspaceIndex(Views, Objects, Paths));
 	}
 
 	/// <summary>The workspace registry: it moves the workspace and candidate heads and answers every question about workspaces.</summary>

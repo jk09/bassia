@@ -1,6 +1,7 @@
 namespace Bassia.Core.Version;
 
 using System.Collections.Concurrent;
+using Bassia.Core.Contracts;
 using Bassia.Core.Model;
 using Bassia.Core.Storage;
 
@@ -13,7 +14,8 @@ public sealed class ObjectAccess(IObjectStore store, ChunkParameters? chunks = n
 	/// <summary>The most trees one subtree prefetch brings into the cache.</summary>
 	public const int SubtreeLimit = 20_000;
 
-	private readonly ITreeStore treeStore = treeStore ?? new ObjectBackedTreeStore(store);
+	// Behind a contract-checking proxy when BASSIA_CONTRACTS is set (docs/contracts.md).
+	private readonly ITreeStore treeStore = ContractChecks.Wrap(treeStore ?? new ObjectBackedTreeStore(store));
 
 	/// <summary>Where tree objects live: a relational tree store on the server and in local monorepos, else the object store.</summary>
 	public ITreeStore TreeStore => treeStore;
@@ -39,7 +41,11 @@ public sealed class ObjectAccess(IObjectStore store, ChunkParameters? chunks = n
 
 	public IObjectStore Store => store;
 
-	public Chunker Chunker { get; } = new(chunks);
+	/// <summary>The chunker, behind a contract-checking proxy when contracts are on (<see cref="ContractChecks"/>).</summary>
+	public IChunker Chunker { get; } = ContractChecks.Wrap<IChunker>(new Chunker(chunks));
+
+	// Identify cuts a span, which a checking proxy cannot pass: it uses the chunker itself.
+	private readonly Chunker spanChunker = new(chunks);
 
 	public async Task<T> ReadAsync<T>(ObjectId id, CancellationToken ct = default) where T : StoredObject
 	{
@@ -183,7 +189,7 @@ public sealed class ObjectAccess(IObjectStore store, ChunkParameters? chunks = n
 	/// <summary>Fetches objects ahead of reads, in batches, when the store keeps a local cache; otherwise does nothing.</summary>
 	public async Task PrefetchAsync(IEnumerable<ObjectId> ids, CancellationToken ct = default)
 	{
-		if (store is IObjectPrefetcher prefetcher)
+		if (ContractChecks.Capability<IObjectPrefetcher>(store) is { } prefetcher)
 		{
 			var missing = ids.Where(id => !cache.Contains(id)).Distinct().ToList();
 			if (missing.Count > 0)
@@ -199,7 +205,7 @@ public sealed class ObjectAccess(IObjectStore store, ChunkParameters? chunks = n
 	/// </summary>
 	public async Task PrefetchContentAsync(IEnumerable<Leaf> leaves, CancellationToken ct = default)
 	{
-		if (store is not IObjectPrefetcher)
+		if (ContractChecks.Capability<IObjectPrefetcher>(store) is null)
 		{
 			return;
 		}
@@ -229,7 +235,7 @@ public sealed class ObjectAccess(IObjectStore store, ChunkParameters? chunks = n
 		}
 		else
 		{
-			if (store is IObjectBatchWriter batches && freshBlobs.Count > 1)
+			if (ContractChecks.Capability<IObjectBatchWriter>(store) is { } batches && freshBlobs.Count > 1)
 			{
 				await batches.PutManyAsync(freshBlobs.Select(item => (item.Id, (ReadOnlyMemory<byte>)item.Bytes)).ToList(), ct);
 			}
@@ -346,7 +352,7 @@ public sealed class ObjectAccess(IObjectStore store, ChunkParameters? chunks = n
 		var offset = 0;
 		while (offset < content.Length)
 		{
-			var length = Chunker.Cut(content[offset..]);
+			var length = spanChunker.Cut(content[offset..]);
 			parts.Add(new ChunkRef(ObjectId.Of(content.Slice(offset, length)), length));
 			offset += length;
 		}
@@ -438,7 +444,7 @@ public sealed class ObjectAccess(IObjectStore store, ChunkParameters? chunks = n
 		}
 
 		var small = missing.Where(item => item.Bytes.Length < BatchLimit).ToList();
-		if (store is IObjectBatchWriter batches && small.Count > 1)
+		if (ContractChecks.Capability<IObjectBatchWriter>(store) is { } batches && small.Count > 1)
 		{
 			await batches.PutManyAsync(small.Select(item => (item.Id, (ReadOnlyMemory<byte>)item.Bytes)).ToList(), ct);
 			missing = missing.Except(small).ToList();

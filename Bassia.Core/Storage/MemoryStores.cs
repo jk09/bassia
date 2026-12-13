@@ -415,11 +415,31 @@ public sealed class MemoryLeaseStore : ILeaseStore
 }
 
 /// <summary>
-/// Hierarchical lease compatibility. An exclusive lease on <c>src/Billing/</c> holds X on that prefix and IX
-/// (intent) on <c>src/</c> and the root; an intent lease holds IX on its prefix and its ancestors. X conflicts with any
-/// mode on the same node, IX with IX does not. Leases of the same owner never conflict.
+/// Hierarchical lease compatibility (<see cref="ILeaseRules"/>, contracts <c>LR-*</c>). This facade forwards to
+/// <see cref="Rules"/>, which checks the contracts when <see cref="Contracts.ContractChecks.Enabled"/>.
 /// </summary>
 public static class LeaseRules
+{
+	/// <summary>The lease rules every caller goes through: <see cref="LeaseRuleSet"/>, behind a checking proxy when contracts are on.</summary>
+	public static ILeaseRules Rules { get; } = Contracts.ContractChecks.Wrap<ILeaseRules>(new LeaseRuleSet());
+
+	public static bool Conflicts(string prefixA, LeaseMode modeA, string ownerA, string prefixB, LeaseMode modeB, string ownerB) =>
+		Rules.Conflicts(prefixA, modeA, ownerA, prefixB, modeB, ownerB);
+
+	public static bool Conflicts(LeaseRequest request, LeaseRequest other) => Rules.Conflicts(request, other);
+
+	public static IReadOnlyList<Lease> Blocking(LeaseRequest request, IEnumerable<Lease> held) => Rules.Blocking(request, held);
+
+	/// <summary>Whether an exclusive lease on <paramref name="prefix"/> covers <paramref name="path"/>.</summary>
+	public static bool Covers(string prefix, string path) => Rules.Covers(prefix, path);
+}
+
+/// <summary>
+/// The implementation of <see cref="ILeaseRules"/>. An exclusive lease on <c>src/Billing/</c> holds X on that prefix and
+/// IX (intent) on <c>src/</c> and the root; an intent lease holds IX on its prefix and its ancestors. X conflicts with
+/// any mode on the same node, IX with IX does not. Leases of the same owner never conflict.
+/// </summary>
+public sealed class LeaseRuleSet : ILeaseRules
 {
 	private static IEnumerable<(string Node, bool Exclusive)> Nodes(string prefix, LeaseMode mode)
 	{
@@ -435,7 +455,7 @@ public static class LeaseRules
 		yield return (prefix, mode == LeaseMode.Exclusive);
 	}
 
-	public static bool Conflicts(string prefixA, LeaseMode modeA, string ownerA, string prefixB, LeaseMode modeB, string ownerB)
+	public bool Conflicts(string prefixA, LeaseMode modeA, string ownerA, string prefixB, LeaseMode modeB, string ownerB)
 	{
 		if (ownerA == ownerB)
 		{
@@ -471,12 +491,11 @@ public static class LeaseRules
 		return false;
 	}
 
-	public static bool Conflicts(LeaseRequest request, LeaseRequest other) =>
+	public bool Conflicts(LeaseRequest request, LeaseRequest other) =>
 		Conflicts(request.Prefix, request.Mode, request.Owner, other.Prefix, other.Mode, other.Owner);
 
-	public static IReadOnlyList<Lease> Blocking(LeaseRequest request, IEnumerable<Lease> held) =>
+	public IReadOnlyList<Lease> Blocking(LeaseRequest request, IEnumerable<Lease> held) =>
 		held.Where(lease => Conflicts(request.Prefix, request.Mode, request.Owner, lease.Prefix, lease.Mode, lease.Owner)).ToList();
 
-	/// <summary>Whether an exclusive lease on <paramref name="prefix"/> covers <paramref name="path"/>.</summary>
-	public static bool Covers(string prefix, string path) => PathNames.IsUnder(path, prefix.TrimEnd('/'));
+	public bool Covers(string prefix, string path) => PathNames.IsUnder(path, prefix.TrimEnd('/'));
 }
