@@ -1,5 +1,6 @@
 namespace Bassia.Core.Version;
 
+using Bassia.Core.Contracts;
 using Bassia.Core.Model;
 using Bassia.Core.Storage;
 
@@ -217,6 +218,11 @@ public sealed class Trees(ObjectAccess objects)
 		var oldEntries = oldTree is { } o ? (await objects.ReadTreeAsync(o, ct)).Entries : [];
 		var newEntries = newTree is { } n ? (await objects.ReadTreeAsync(n, ct)).Entries : [];
 		int i = 0, j = 0;
+		var loop = ContractChecks.Loop()
+			.Invariant(() => 0 <= i && i <= oldEntries.Count && 0 <= j && j <= newEntries.Count, "LP-18: both cursors stay within their entries")
+			.Invariant(() => ConsumedBeforeRemaining(oldEntries, i, newEntries, j), "LP-19: the names consumed so far sort before the names still to come")
+			.Variant(() => (oldEntries.Count - i) + (newEntries.Count - j), "LP-20: every step consumes an entry of one side or both")
+			.Start();
 		while (i < oldEntries.Count || j < newEntries.Count)
 		{
 			var order = i >= oldEntries.Count ? 1 : j >= newEntries.Count ? -1 : string.CompareOrdinal(oldEntries[i].Name, newEntries[j].Name);
@@ -231,6 +237,9 @@ public sealed class Trees(ObjectAccess objects)
 			{
 				j++;
 			}
+
+			// The rest of the iteration only reports the change: the walk's state is final here.
+			loop.Step();
 
 			if (oldEntry is not null && newEntry is not null && oldEntry.Leaf == newEntry.Leaf)
 			{
@@ -340,6 +349,26 @@ public sealed class Trees(ObjectAccess objects)
 	/// <summary>Whether two leaves hold the same content (sizes of directories are not compared).</summary>
 	public static bool SameContent(Leaf? a, Leaf? b) =>
 		a is null || b is null ? a is null && b is null : a.Kind == b.Kind && a.Id == b.Id && a.Executable == b.Executable;
+
+	// LP-19: with both sides sorted (Tree's canonical order), the last name consumed on either side sorts before the next
+	// name of both sides.
+	private static bool ConsumedBeforeRemaining(IReadOnlyList<TreeEntry> oldEntries, int i, IReadOnlyList<TreeEntry> newEntries, int j)
+	{
+		string? last = null;
+		if (i > 0)
+		{
+			last = oldEntries[i - 1].Name;
+		}
+
+		if (j > 0 && (last is null || string.CompareOrdinal(newEntries[j - 1].Name, last) > 0))
+		{
+			last = newEntries[j - 1].Name;
+		}
+
+		return last is null
+			|| ((i >= oldEntries.Count || string.CompareOrdinal(last, oldEntries[i].Name) < 0)
+				&& (j >= newEntries.Count || string.CompareOrdinal(last, newEntries[j].Name) < 0));
+	}
 }
 
 /// <summary>What a merge resolver decided for one path: a merged leaf (null deletes) and how, or unresolved.</summary>

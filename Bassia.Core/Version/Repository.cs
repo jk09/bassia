@@ -132,10 +132,15 @@ public sealed class Repository
 
 		var head = main.Head;
 		var op = main.Operation;
+		var loop = ContractChecks.Loop()
+			.Invariant(() => op.Seq >= seq, "LP-21: the walk back never passes the seq asked for (mainline seqs are contiguous)")
+			.Variant(() => op.Seq - seq, "LP-22: every parent is one landing earlier")
+			.Start();
 		while (op.Seq > seq)
 		{
 			head = op.Parents[0];
 			op = await Objects.ReadOperationAsync(head, ct);
+			loop.Step();
 		}
 
 		return await MainAtAsync(head, ct);
@@ -464,10 +469,15 @@ public sealed class Repository
 		// Seq 0 is the empty root commit, so an index at 0 holds nothing yet and needs nothing from it.
 		var pending = new Stack<MainState>();
 		var state = main;
+		var loop = ContractChecks.Loop()
+			.Invariant(() => state.Seq >= indexed && pending.Count == main.Seq - state.Seq, "LP-23: one pending landing per seq walked, never below the indexed seq")
+			.Variant(() => state.Seq - indexed, "LP-24: every parent is one landing earlier")
+			.Start();
 		while (state.Seq > indexed)
 		{
 			pending.Push(state);
 			state = await MainAtAsync(state.Operation.Parents[0], ct);
+			loop.Step();
 		}
 
 		ObjectId? previous = state.Tree;

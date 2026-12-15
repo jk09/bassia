@@ -54,7 +54,7 @@ is one to report:
 | LR | `ILeaseRules` | "Leases"; `LeaseRuleSet` (hierarchical X / IX locking) |
 | PN | `IPathNames` | `PathNames` (canonical repository paths); "Concepts" |
 | CH | `IChunker` | `Chunker`, `ChunkParameters`; "Architecture" (FastCDC) |
-| LP | loops (`ContractChecks.Loop`) | the loop's method: `Chunker.Split`, `PathNameRules.Ancestors`, `LineDiff.Matches` |
+| LP | loops (`ContractChecks.Loop`) | the loop's method: `Chunker.Split`, `PathNameRules.Ancestors`, `LineDiff.Matches`, `Tree.Find`, `Tree.Of`, `Trees.DiffAsync`, `Repository.MainAtSeqAsync`, `Repository.EnsureIndexedAsync` |
 
 ## Catalog
 
@@ -268,6 +268,22 @@ when `BASSIA_CONTRACTS` is on (or `ContractChecks.Enabled` / `Sequential`), neve
 | LP-9 | loop variant | always | `PathNameRules.Ancestors` | one ancestor per iteration until the prefix's parent |
 | LP-10 | loop variant | always | `LineDiff.Matches` (common prefix) | the common prefix grows by one line per iteration |
 | LP-11 | loop variant | always | `LineDiff.Matches` (common suffix) | the common suffix grows by one line per iteration |
+| LP-12 | loop invariant | always | `Tree.Find` | the search range stays within the entries |
+| LP-13 | loop invariant | always | `Tree.Find` | the entries below the range sort before the name |
+| LP-14 | loop invariant | always | `Tree.Find` | the entries above the range sort after the name |
+| LP-15 | loop variant | always | `Tree.Find` | every probe halves the search range |
+| LP-16 | loop invariant | always | `Tree.Of` | the names checked so far are strictly increasing |
+| LP-17 | loop variant | always | `Tree.Of` | one name checked per iteration |
+| LP-18 | loop invariant | always | `Trees.DiffAsync` (merge walk of one level) | both cursors stay within their entries |
+| LP-19 | loop invariant | always | `Trees.DiffAsync` (merge walk of one level) | the names consumed so far sort before the names still to come |
+| LP-20 | loop variant | always | `Trees.DiffAsync` (merge walk of one level) | every step consumes an entry of one side or both |
+| LP-21 | loop invariant | always | `Repository.MainAtSeqAsync` (walk back) | the walk back never passes the seq asked for (mainline seqs are contiguous) |
+| LP-22 | loop variant | always | `Repository.MainAtSeqAsync` (walk back) | every parent is one landing earlier |
+| LP-23 | loop invariant | always | `Repository.EnsureIndexedAsync` (walk back) | one pending landing per seq walked, never below the indexed seq |
+| LP-24 | loop variant | always | `Repository.EnsureIndexedAsync` (walk back) | every parent is one landing earlier |
+
+`Tree.Find` and `Tree.Of` test `ContractChecks.LoopsChecked` first and build no loop contract when checking is off:
+they run for every path looked up.
 
 ### Retired
 
