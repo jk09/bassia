@@ -55,7 +55,14 @@ public static class ContractChecks
 	public static LoopContract Loop(
 		[CallerMemberName] string member = "",
 		[CallerFilePath] string file = "",
-		[CallerLineNumber] int line = 0) => Dbc.Loop(Enabled || Sequential, member, file, line);
+		[CallerLineNumber] int line = 0) => Dbc.Loop(LoopsChecked, member, file, line);
+
+	/// <summary>
+	/// Whether <see cref="Loop"/> contracts are checked. Hot paths test it first and build no loop contract when it is
+	/// off: <c>LoopContract? loop = ContractChecks.LoopsChecked ? ContractChecks.Loop()...Start() : null;</c> and
+	/// <c>loop?.Step();</c>.
+	/// </summary>
+	public static bool LoopsChecked => Enabled || Sequential;
 
 	/// <summary>The object a proxy made by <see cref="Wrap{T}"/> checks, or <paramref name="value"/> itself.</summary>
 	public static object Unwrap(object value) => Targets.TryGetValue(value, out var target) ? target : value;

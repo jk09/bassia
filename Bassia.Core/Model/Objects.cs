@@ -1,5 +1,8 @@
 namespace Bassia.Core.Model;
 
+using System.Diagnostics.Contracts;
+using Bassia.Core.Contracts;
+
 /// <summary>What a tree entry names.</summary>
 public enum EntryKind
 {
@@ -45,6 +48,16 @@ public sealed record Tree(IReadOnlyList<TreeEntry> Entries) : StoredObject
 	{
 		var low = 0;
 		var high = Entries.Count - 1;
+
+		// The lookup path of every checkout and read: no loop contract is built unless checking is on.
+		var loop = ContractChecks.LoopsChecked
+			? ContractChecks.Loop()
+				.Invariant(() => 0 <= low && high < Entries.Count && low <= high + 1, "LP-12: the search range stays within the entries")
+				.Invariant(() => Contract.ForAll(0, low, index => string.CompareOrdinal(Entries[index].Name, name) < 0), "LP-13: the entries below the range sort before the name")
+				.Invariant(() => Contract.ForAll(high + 1, Entries.Count, index => string.CompareOrdinal(Entries[index].Name, name) > 0), "LP-14: the entries above the range sort after the name")
+				.Variant(() => high - low + 1, "LP-15: every probe halves the search range")
+				.Start()
+			: null;
 		while (low <= high)
 		{
 			var middle = (low + high) / 2;
@@ -62,6 +75,8 @@ public sealed record Tree(IReadOnlyList<TreeEntry> Entries) : StoredObject
 			{
 				high = middle - 1;
 			}
+
+			loop?.Step();
 		}
 
 		return null;
@@ -71,12 +86,22 @@ public sealed record Tree(IReadOnlyList<TreeEntry> Entries) : StoredObject
 	public static Tree Of(IEnumerable<TreeEntry> entries)
 	{
 		var sorted = entries.OrderBy(entry => entry.Name, StringComparer.Ordinal).ToList();
-		for (var index = 1; index < sorted.Count; index++)
+		var index = 1;
+		var loop = ContractChecks.LoopsChecked
+			? ContractChecks.Loop()
+				.Invariant(() => Contract.ForAll(1, Math.Max(1, Math.Min(index, sorted.Count)), at => string.CompareOrdinal(sorted[at - 1].Name, sorted[at].Name) < 0), "LP-16: the names checked so far are strictly increasing")
+				.Variant(() => Math.Max(0, sorted.Count - index), "LP-17: one name checked per iteration")
+				.Start()
+			: null;
+		while (index < sorted.Count)
 		{
 			if (sorted[index - 1].Name == sorted[index].Name)
 			{
 				throw new InvalidDataException($"A tree cannot hold two entries named '{sorted[index].Name}'.");
 			}
+
+			index++;
+			loop?.Step();
 		}
 
 		return new Tree(sorted);
