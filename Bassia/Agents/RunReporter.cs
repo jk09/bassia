@@ -24,6 +24,7 @@ internal sealed class RunReporter : IAsyncDisposable
 	private readonly CancellationTokenSource done = new();
 	private Task? pump;
 	private string? workspace;
+	private bool complained;
 
 	private RunReporter(string url, string? token, string runId)
 	{
@@ -103,11 +104,28 @@ internal sealed class RunReporter : IAsyncDisposable
 		try
 		{
 			using var response = await http.PostAsJsonAsync(url, new Report(runId, workspace, lines, status, final, message), Json);
-			return response.IsSuccessStatusCode ? await response.Content.ReadFromJsonAsync<Answer>(Json) : null;
+			if (response.IsSuccessStatusCode)
+			{
+				return await response.Content.ReadFromJsonAsync<Answer>(Json);
+			}
+
+			Complain($"it answered {(int)response.StatusCode}");
+			return null;
 		}
 		catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or NotSupportedException)
 		{
+			Complain(ex.Message);
 			return null;
+		}
+	}
+
+	/// <summary>Says once, in the job's log, that whoever started the run cannot follow it; the run itself goes on.</summary>
+	private void Complain(string why)
+	{
+		if (!complained)
+		{
+			complained = true;
+			Console.Error.WriteLine($"bassia: cannot report this run to {url}: {why}. The run goes on; its workspace records the result.");
 		}
 	}
 

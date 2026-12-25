@@ -54,6 +54,65 @@ public sealed class GitExportScenarios(ITestOutputHelper output) : ScenarioTest(
 	}
 
 	[ScenarioFact(Needs.Git)]
+	public async Task CommitsOnTopOfAnExport_StopTheNextOne_AndStayUntouched()
+	{
+		var alice = await CloneAsync();
+		await alice.LandFilesAsync("one", "one", new Dictionary<string, string?> { ["a.txt"] = "1\n" });
+		var target = Path.Combine(Folder, "export");
+		await alice.OkAsync("export", "-git", target);
+		var git = new GitRepo(target);
+		await git.GitAsync("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "mine");
+		var mine = await git.GitAsync("rev-parse", "main");
+
+		await alice.LandFilesAsync("two", "two", new Dictionary<string, string?> { ["a.txt"] = "2\n" });
+		Assert.Contains("did not write after", (await alice.FailAsync("export", "-git", target)).Str("error"));
+		Assert.Equal(mine, await git.GitAsync("rev-parse", "main"));
+
+		await git.GitAsync("reset", "--hard", "main~1");
+		await git.GitAsync("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "--amend", "--no-edit", "--reset-author");
+		Assert.Contains("did not write", (await alice.FailAsync("export", "-git", target)).Str("error"));
+		await git.GitAsync("reset", "--hard", "main@{1}");
+		Assert.Equal(1L, (await alice.OkAsync("export", "-git", target)).Long("commits"));
+	}
+
+	[ScenarioFact(Needs.Git)]
+	public async Task AnExport_ContinuesInAClone_ButNotAnAmendedOne_NorAnotherMonoreposBranch()
+	{
+		var alice = await CloneAsync();
+		await alice.LandFilesAsync("one", "one", new Dictionary<string, string?> { ["a.txt"] = "1\n" });
+		var target = Path.Combine(Folder, "export");
+		await alice.OkAsync("export", "-git", target);
+		var clone = Path.Combine(Folder, "clone");
+		await new GitRepo(target).GitAsync("clone", "--quiet", target, clone);
+		var git = new GitRepo(clone);
+		await alice.LandFilesAsync("two", "two", new Dictionary<string, string?> { ["b.txt"] = "2\n" });
+		Assert.Equal(1L, (await alice.OkAsync("export", "-git", clone)).Long("commits"));
+
+		await git.GitAsync("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "--amend", "--no-edit");
+		Assert.Contains("did not write", (await alice.FailAsync("export", "-git", clone)).Str("error"));
+	}
+
+	[ScenarioFact(Needs.Git | Needs.Unix)]
+	public async Task ImportingHistoryWithTwins_ImportsNothing_AndSaysWhatDoesWork()
+	{
+		var alice = await CloneAsync();
+		var source = await GitRepo.InitAsync(Path.Combine(Folder, "twins"));
+		await source.CommitAsync("plain", new Dictionary<string, string?> { ["A/x.txt"] = "x\n" });
+		await source.CommitAsync("twins", new Dictionary<string, string?> { ["a/x.txt"] = "y\n" });
+		await source.CommitAsync("plain again", new Dictionary<string, string?> { ["A/x.txt"] = null });
+
+		var before = await alice.MainSeqAsync();
+		Assert.Contains("Nothing was imported", (await alice.FailAsync("import", "-git", source.Path, "-history")).Str("error"));
+		Assert.Equal(before, await alice.MainSeqAsync());
+		await alice.OkAsync("import", "-git", source.Path);
+
+		// Folders that clash are refused before the first of them is imported.
+		before = await alice.MainSeqAsync();
+		await alice.FailAsync("import", "-git", $"{source.Path},{source.Path}", "-prefix", "fresh,TWINS");
+		Assert.Equal(before, await alice.MainSeqAsync());
+	}
+
+	[ScenarioFact(Needs.Git)]
 	public async Task ImportThenExport_RoundTripsAGitRepository_TreeForTree()
 	{
 		var alice = await CloneAsync();

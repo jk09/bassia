@@ -9,6 +9,60 @@ using System.Diagnostics;
 /// </summary>
 internal static class ShellCommand
 {
+	private const string ShellSyntax = "$`\"'|&;()<>=*?{}[]~#!%^";
+
+	/// <summary>
+	/// The program <paramref name="command"/> starts, when the shell would not find it; null when it would, or when that
+	/// cannot be told from the first word (a path, a variable, quotes or other shell syntax).
+	/// </summary>
+	public static string? MissingProgram(string command)
+	{
+		var line = command.Trim();
+		var quoted = line.Length > 1 && line[0] == '"' && line.IndexOf('"', 1) > 0;
+		var program = quoted ? line[1..line.IndexOf('"', 1)] : line.Split(' ', '\t')[0];
+		if (Path.IsPathFullyQualified(program) && program.IndexOfAny(quoted ? ['$', '`', '%'] : ShellSyntax.ToCharArray()) < 0 && (quoted || OperatingSystem.IsWindows() || !program.Contains('\\')))
+		{
+			var endings = OperatingSystem.IsWindows() ? new[] { "", ".exe", ".cmd", ".bat", ".com" } : [""];
+			return endings.Any(ending => File.Exists(program + ending) && IsExecutable(program + ending)) ? null : program;
+		}
+
+		if (program.Length == 0 || program.IndexOfAny(ShellSyntax.ToCharArray()) >= 0 || program.Contains('/') || program.Contains('\\'))
+		{
+			return null;
+		}
+
+		// The shell itself knows: programs on the PATH, and its builtins.
+		var windows = OperatingSystem.IsWindows();
+		var probe = new ProcessStartInfo
+		{
+			FileName = windows ? Environment.GetEnvironmentVariable("COMSPEC") ?? "cmd.exe" : "/bin/sh",
+			UseShellExecute = false,
+			CreateNoWindow = true,
+			RedirectStandardOutput = true,
+			RedirectStandardError = true
+		};
+		if (windows)
+		{
+			// 'help' knows cmd's builtins, 'where' the PATH with its extensions.
+			probe.Arguments = $"/d /s /c \"where {program} >nul 2>nul || help {program} | findstr /b /i /c:\"{program}\" >nul 2>nul\"";
+		}
+		else
+		{
+			probe.ArgumentList.Add("-c");
+			probe.ArgumentList.Add("command -v -- \"$0\" >/dev/null 2>&1");
+			probe.ArgumentList.Add(program);
+		}
+
+		using var process = Process.Start(probe);
+		if (process is null)
+		{
+			return null;
+		}
+
+		process.WaitForExit();
+		return process.ExitCode == 0 ? null : program;
+	}
+
 	/// <summary>
 	/// Runs <paramref name="command"/> in <paramref name="workingDirectory"/> and returns its exit code, or <c>null</c>
 	/// when <paramref name="cancellation"/> fired and the process tree was killed. Without <paramref name="onOutput"/>
@@ -116,6 +170,9 @@ internal static class ShellCommand
 			}
 		}
 	}
+
+	private static bool IsExecutable(string file) => OperatingSystem.IsWindows()
+		|| (File.GetUnixFileMode(file) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
 
 	private static async Task WriteInputAsync(Process process, string input)
 	{

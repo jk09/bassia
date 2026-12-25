@@ -50,7 +50,7 @@ internal static class AgentCommands
 			outcome["land"] = Land(land);
 		}
 
-		var message = $"Run {result.RunId} {result.Run.Status} (exit code {result.Run.ExitCode?.ToString() ?? "-"}) in workspace '{result.Workspace.Name}': " +
+		var message = $"Run {result.RunId} {result.Run.Status}{(result.Run.ExitCode is { } exit ? $" (exit code {exit})" : "")} in workspace '{result.Workspace.Name}': " +
 			$"{result.Changes.Count} path(s) changed." + (result.Land is { } landed ? $" Landing: {landed.Message}" : options.Land ? "" : $" 'bassia workspace check {result.Workspace.Name}' tells whether it can land.");
 		return result.Run.Status == RunStatus.Succeeded && (result.Land is null || LandOutcome.IsSuccess(result.Land.Outcome))
 			? Ok(invocation, message, outcome)
@@ -108,7 +108,12 @@ internal static class AgentCommands
 	{
 		using var monorepo = Monorepo.Current();
 		var runner = new AgentRunner(monorepo);
-		var status = invocation.Get("status");
+		var status = invocation.Get("status")?.ToLowerInvariant();
+		if (status is not (null or RunStatus.Running or RunStatus.Succeeded or RunStatus.Failed or RunStatus.Stopped or "lost"))
+		{
+			throw invocation.Usage($"-status is running, succeeded, failed, stopped or lost, not '{status}'.");
+		}
+
 		var runs = (await runner.ListAsync()).Where(state => status is null || RunState(state.Record.Run!) == status).ToList();
 		return Ok(invocation, $"{runs.Count} run(s){(status is null ? "" : $" {status}")}, newest first.", new Dictionary<string, object?>
 		{
@@ -187,7 +192,7 @@ internal static class AgentCommands
 
 		return run.Status == RunStatus.Succeeded
 			? Ok(invocation, $"Run {run.RunId} succeeded in workspace '{state.Name}'{(state.Record.LastLand is { } land ? $"; landing: {land.Outcome}" : "")}.", data)
-			: Fail(invocation, $"Run {run.RunId} {run.Status} (exit code {run.ExitCode?.ToString() ?? "-"}).", data);
+			: Fail(invocation, $"Run {run.RunId} {run.Status}{(run.ExitCode is { } exit ? $" (exit code {exit})" : "")}.", data);
 	}
 
 	public static async Task<int> StopAsync(Invocation invocation)
@@ -238,6 +243,7 @@ internal static class AgentCommands
 			TimeSpan.FromSeconds(invocation.Int("lease-wait", 0, 0)), invocation.Get("run-id"), ReplayOf: original.Id, ChangeId: working.ChangeId,
 			// A replay contains what the original contained, unless told otherwise.
 			Context: invocation.Has("context") ? invocation.List("context") : null, Materialize: invocation.Get("materialize"));
+		runner.CheckAgent(options);
 		await monorepo.Workspaces.Service.SetStatusAsync(original.Id, WorkspaceStatus.Replaced, "replaced by a replay", monorepo.User);
 		var result = await runner.RunAsync(options, Console.WriteLine);
 		var data = await WorkspaceAsync(monorepo.Repo, result.Workspace);
@@ -283,6 +289,7 @@ internal static class AgentCommands
 		var root = invocation.Get("path") ?? Environment.GetEnvironmentVariable(JobDirVariable) ?? Path.Combine(Path.GetTempPath(), "bassia-job-" + runId);
 		var clone = Path.Combine(root, "clone");
 		string? failure = null;
+		var error = ProgramCli.ErrorSink.Value = new System.Runtime.CompilerServices.StrongBox<string?>();
 		var exit = 1;
 		try
 		{
@@ -304,7 +311,7 @@ internal static class AgentCommands
 			await using var reporter = Agents.RunReporter.FromEnvironment(runId);
 			if (reporter is not null)
 			{
-				await reporter.FinishAsync(null, exit == 0 ? RunStatus.Failed : "job-failed", failure ?? $"The job's bassia command exited with {exit}.");
+				await reporter.FinishAsync(null, exit == 0 ? RunStatus.Failed : "job-failed", failure ?? error.Value ?? $"The job's bassia command exited with {exit}.");
 			}
 		}
 

@@ -11,6 +11,10 @@ using Bassia.Core.Storage;
 /// </summary>
 internal static class ContractFacts
 {
+	/// <summary>Whether a line of <paramref name="text"/> is a conflict marker (CM-2).</summary>
+	public static bool HasMarkerLine(string text) =>
+		text.Split('\n').Any(line => line.Length > 7 && line[7] == ' ' && line[0] is '<' or '|' or '>' && line[..7].All(c => c == line[0]));
+
 	/// <summary>Whether the sequential clauses are checked (<see cref="ContractChecks.Sequential"/>).</summary>
 	public static bool Sequential => ContractChecks.Sequential;
 

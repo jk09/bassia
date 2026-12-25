@@ -16,8 +16,11 @@ internal static class MonorepoCommands
 		var path = invocation.Get("path") ?? Environment.CurrentDirectory;
 		using var monorepo = await Monorepo.InitAsync(path, postgres: invocation.Get("postgres"));
 		var main = await monorepo.Repo.GetMainAsync();
+		var unstored = invocation.Get("postgres") is null
+			? " The PostgreSQL connection comes from BASSIA_POSTGRES and is not stored here: keep it set, or run 'bassia config set postgres.connection <connection string>' in the folder."
+			: "";
 		return Ok(invocation, $"Created a local monorepo in '{monorepo.Root}': blobs in .bassia/objects (local-disk stand-in for cloud storage), " +
-			"heads, path index, leases and trees in a PostgreSQL schema of its own. Next: 'bassia import -git <url>' or 'bassia workspace create <name>'.",
+			"heads, path index, leases and trees in a PostgreSQL schema of its own. Next: 'bassia import -git <url>' or 'bassia workspace create <name>'." + unstored,
 			new Dictionary<string, object?>
 			{
 				["root"] = monorepo.Root,
@@ -30,6 +33,11 @@ internal static class MonorepoCommands
 	public static async Task<int> CloneAsync(Invocation invocation)
 	{
 		var url = invocation.Require("from");
+		if (!ServerConnection.IsUrl(url))
+		{
+			throw invocation.Usage($"-from must be the server's http:// or https:// address; got '{url}'.");
+		}
+
 		var path = invocation.Get("path") ?? Path.Combine(Environment.CurrentDirectory, new Uri(url).Host.Split('.')[0]);
 		using var monorepo = await Monorepo.CloneAsync(url, path, invocation.Get("token"), invocation.Get("postgres"));
 		var main = await monorepo.Repo.GetMainAsync();
@@ -67,7 +75,7 @@ internal static class MonorepoCommands
 			["user"] = monorepo.User,
 			["seq"] = main.Seq,
 			["commit"] = main.CommitId.Hex,
-			["last_landing"] = Short(main.Commit.Intent),
+			["last_landing"] = Short(main.Title),
 			["open_workspaces"] = workspaces.Count,
 			["live_runs"] = live,
 			["needs_replay"] = replay,
@@ -99,34 +107,40 @@ internal static class MonorepoCommands
 
 	// ----- config -----
 
-	private static MonorepoConfig Config() => Monorepo.Current().Config;
+	// Read and written without opening the monorepo: a wrong postgres.connection or server.url is repaired with them.
+
+	/// <summary>A setting's value as listed: secrets are masked.</summary>
+	private static string Shown(ConfigKey key, string value) => value.Length == 0 ? value
+		: key.Key == "server.token" ? "(set)"
+		: key.Key == LocalPostgres.ConfigKey ? System.Text.RegularExpressions.Regex.Replace(value, @"(?i)\b(password|pwd)\s*=\s*('[^']*'|""[^""]*""|[^;]*)", "$1=***")
+		: value;
 
 	public static Task<int> ConfigListAsync(Invocation invocation)
 	{
-		using var monorepo = Monorepo.Current();
+		var (file, config) = Monorepo.CurrentConfig();
 		var entries = MonorepoConfig.Keys.Select(key =>
 		{
-			var (value, source) = monorepo.Config.Resolve(key.Key);
+			var (value, source) = config.Resolve(key.Key);
 			return (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
 			{
 				["key"] = key.Key,
-				["value"] = key.Key == "server.token" && value.Length > 0 ? "(set)" : value,
+				["value"] = Shown(key, value),
 				["source"] = source,
 				["default"] = key.Default,
 				["environment"] = key.Environment,
 				["description"] = key.Description
 			};
 		}).ToList();
-		return Task.FromResult(Ok(invocation, $"{entries.Count} setting(s) in '{Path.Combine(monorepo.BassiaDir, MonorepoConfig.FileName)}'. " +
+		return Task.FromResult(Ok(invocation, $"{entries.Count} setting(s) in '{file}'. " +
 			"Repository policy (conflicts, leases, ignore rules) is versioned in .bassia.toml at the root of the tree.",
 			new Dictionary<string, object?> { ["setting"] = entries }));
 	}
 
 	public static Task<int> ConfigGetAsync(Invocation invocation)
 	{
-		using var monorepo = Monorepo.Current();
+		var (_, config) = Monorepo.CurrentConfig();
 		var key = MonorepoConfig.Find(invocation.Require("key"));
-		var (value, source) = monorepo.Config.Resolve(key.Key);
+		var (value, source) = config.Resolve(key.Key);
 		return Task.FromResult(Ok(invocation, $"{key.Key} = {value} ({source})", new Dictionary<string, object?>
 		{
 			["key"] = key.Key,
@@ -138,19 +152,52 @@ internal static class MonorepoCommands
 
 	public static Task<int> ConfigSetAsync(Invocation invocation)
 	{
-		using var monorepo = Monorepo.Current();
-		var key = MonorepoConfig.Find(invocation.Require("key"));
-		var value = invocation.Require("value");
-		monorepo.Config.Set(key.Key, value);
-		return Task.FromResult(Ok(invocation, $"Set {key.Key} = {value}.", new Dictionary<string, object?> { ["key"] = key.Key, ["value"] = value }));
+		// 'config set <key> <value>', or either of them by name.
+		var words = invocation.Words.ToList();
+		var name = invocation.Named("key");
+		var value = invocation.Named("value");
+		if (name is null && words.Count > 0)
+		{
+			name = words[0];
+			words.RemoveAt(0);
+		}
+
+		if (value is null && words.Count > 0)
+		{
+			value = words[0];
+			words.RemoveAt(0);
+		}
+
+		if (name is null || value is null)
+		{
+			throw invocation.Usage(name is null ? "-key is required." : "-value is required.");
+		}
+
+		if (words.Count > 0)
+		{
+			throw invocation.Usage($"'{words[0]}' is one word too many: put a value with spaces in quotes.");
+		}
+
+		var (_, config) = Monorepo.CurrentConfig();
+		var key = MonorepoConfig.Find(name);
+		if (key.Problem(value) is { } problem)
+		{
+			throw invocation.Usage(problem);
+		}
+
+		config.Set(key.Key, value);
+		var (effective, source) = config.Resolve(key.Key);
+		var overridden = source == "environment" && effective != value ? $" {key.Environment} is set and wins over it here." : "";
+		return Task.FromResult(Ok(invocation, $"Set {key.Key} = {Shown(key, value)}.{overridden}", new Dictionary<string, object?> { ["key"] = key.Key, ["value"] = value }));
 	}
 
 	public static Task<int> ConfigUnsetAsync(Invocation invocation)
 	{
-		using var monorepo = Monorepo.Current();
+		var (_, config) = Monorepo.CurrentConfig();
 		var key = MonorepoConfig.Find(invocation.Require("key"));
-		monorepo.Config.Set(key.Key, null);
-		return Task.FromResult(Ok(invocation, $"Unset {key.Key}; it is {monorepo.Config.Get(key.Key)} ({monorepo.Config.Resolve(key.Key).Source}) now.",
+		config.Set(key.Key, null);
+		var (value, source) = config.Resolve(key.Key);
+		return Task.FromResult(Ok(invocation, $"Unset {key.Key}; it is {(value.Length == 0 ? "empty" : Shown(key, value))} ({source}) now.",
 			new Dictionary<string, object?> { ["key"] = key.Key }));
 	}
 
@@ -205,10 +252,10 @@ internal static class MonorepoCommands
 		using var monorepo = Monorepo.Current();
 		var dir = Path.GetFullPath(invocation.Require("git"));
 		var branch = invocation.Get("branch") ?? "main";
-		var (from, to, commits) = await new GitExporter(monorepo).ExportAsync(dir, branch);
-		return Ok(invocation, commits == 0
+		var (from, to, commits, checkout) = await new GitExporter(monorepo).ExportAsync(dir, branch);
+		return Ok(invocation, (commits == 0
 				? $"'{dir}' is up to date with mainline (seq {to})."
-				: $"Exported seq {from + 1}..{to} as {commits} commit(s) to branch '{branch}' of '{dir}'.",
+				: $"Exported seq {from + 1}..{to} as {commits} commit(s) to branch '{branch}' of '{dir}'.") + (checkout is null ? "" : " " + checkout),
 			new Dictionary<string, object?> { ["git"] = dir, ["branch"] = branch, ["from_seq"] = from, ["to_seq"] = to, ["commits"] = commits });
 	}
 
@@ -307,8 +354,8 @@ internal static class MonorepoCommands
 		var devDrive = volume.DevDrive switch { true => volume.Trusted == true ? "a trusted Dev Drive" : "a Dev Drive (not trusted: Defender scans in real time)", false => "not a Dev Drive", _ => "maybe a Dev Drive (Windows did not say)" };
 		var message = OperatingSystem.IsWindows()
 			? $"'{folder}' is on {volume.Volume ?? "?"} ({volume.FileSystem ?? "unknown file system"}, {devDrive}, block cloning {(volume.BlockCloning ? "supported" : "not supported")}). " +
-				$"Workspaces there are {(decision.Cloned ? "block-cloned" : "written file by file")}: {decision.Reason}. Clone cache: {files} file(s), {Size(bytes)}."
-			: $"Workspaces are written file by file: {decision.Reason}.";
+				$"Workspaces there are {(decision.Cloned ? "block-cloned" : "written file by file")}: {decision.Reason.TrimEnd('.')}. Clone cache: {files} file(s), {Size(bytes)}."
+			: $"Workspaces are written file by file: {decision.Reason.TrimEnd('.')}.";
 		return Task.FromResult(Ok(invocation, message, data));
 	}
 
@@ -366,7 +413,7 @@ internal static class TokenCommands
 		return who.User == monorepo.User
 			? Ok(invocation, $"You are '{who.User}' ({who.Role}) on the server, token {who.TokenId}.", data)
 			: Fail(invocation, $"Your token is '{who.User}'s ({who.Role}), but this clone acts as '{monorepo.User}': the server refuses changes that name another user. " +
-				$"Run 'bassia config set -key user.id -value {who.User}' (and unset BASSIA_USER).", data);
+				$"Run 'bassia config set user.id {who.User}' (and unset BASSIA_USER).", data);
 	}
 
 	private static ServerConnection ServerOf(Monorepo monorepo) =>
@@ -402,7 +449,9 @@ internal static class TokenCommands
 	{
 		using var monorepo = Monorepo.Current();
 		double? days = invocation.Get("expires-days") is { } text
-			? double.Parse(text, System.Globalization.CultureInfo.InvariantCulture)
+			? double.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, out var number) && number >= 0
+				? number
+				: throw invocation.Usage($"-expires-days must be a number of days (0: never); got '{text}'.")
 			: null;
 		var issued = await ServerOf(monorepo).PostAsync<Api.TokenIssuedReply>("tokens/issue",
 			new Api.TokenIssueRequest(invocation.Require("user"), invocation.Require("role"), invocation.Get("label"), days));

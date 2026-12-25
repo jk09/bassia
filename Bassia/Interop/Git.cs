@@ -162,6 +162,13 @@ internal sealed class GitImporter(Monorepo monorepo)
 			}
 		}
 
+		var empty = await monorepo.Repo.Objects.WriteContentAsync(ReadOnlyMemory<byte>.Empty.ToArray(), false, ct);
+		var planned = await monorepo.Repo.Trees.EditAsync(main.Tree, sources.Select(source => new PathChange(PathNames.Join(source.Prefix, "x"), empty)), ct);
+		if (await TreeNames.ProblemsAsync(monorepo.Repo.Objects, planned, main.Tree, ct) is { Count: > 0 } clashes)
+		{
+			throw new MonorepoException($"Not every machine can hold the folders to import into: {TreeNames.Describe(clashes)}. Nothing was imported; give other folders with -prefix.");
+		}
+
 		var scratch = Directory.CreateTempSubdirectory("bassia-import-").FullName;
 		try
 		{
@@ -172,6 +179,11 @@ internal sealed class GitImporter(Monorepo monorepo)
 				var gitDir = Path.Combine(scratch, Guid.NewGuid().ToString("N")[..8] + ".git");
 				Progress?.Invoke($"fetching {source.Url}");
 				await GitProcess.RunAsync(null, ["clone", "--bare", "--quiet", "--single-branch", "--no-tags", source.Url, gitDir], null, ct);
+				if (await GitExporter.TryTextAsync(gitDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}") is null)
+				{
+					throw new MonorepoException($"'{source.Url}' has no commits to import.");
+				}
+
 				var revList = history
 					? await GitProcess.TextAsync(gitDir, "rev-list", "--first-parent", $"--max-count={limit}", "--format=%H %ct %an%x00%B%x01", "HEAD")
 					: await GitProcess.TextAsync(gitDir, "log", "-1", "--format=commit %H\n%H %ct %an%x00%B%x01", "HEAD");
@@ -188,6 +200,17 @@ internal sealed class GitImporter(Monorepo monorepo)
 			// One timeline across repositories: oldest first, a repository's own order kept on equal times.
 			commits = commits.Select((commit, index) => (commit, index)).OrderBy(item => item.commit.Time).ThenBy(item => item.index).Select(item => item.commit).ToList();
 			var name = await monorepo.Repo.FreeWorkspaceNameAsync("import-" + DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture), ct);
+			foreach (var commit in commits)
+			{
+				// Before anything lands: an import that stopped half-way could not be continued.
+				var names = TreeNames.ProblemsOf((await ListTreeAsync(commit.GitDir, commit.Sha, [], ct)).Keys);
+				if (names.Count > 0)
+				{
+					throw new MonorepoException($"Commit {commit.Sha[..10]} of {commit.Source.Url} has {names.Count} path(s) that not every machine can hold: {TreeNames.Describe(names)}. Nothing was imported. " +
+						(history ? "Import only its newest commit (without -history) or fewer commits (-limit <n>), or rename them in git first." : "Rename them in git first."));
+				}
+			}
+
 			var workspace = await monorepo.Workspaces.Service.CreateAsync(name, monorepo.User, intent: "import", ct: ct);
 			var previous = new Dictionary<GitSource, Dictionary<string, GitEntry>>();
 			var readers = new Dictionary<string, GitObjectReader>();
@@ -341,31 +364,62 @@ internal sealed class GitImporter(Monorepo monorepo)
 /// <summary>
 /// Exports mainline into a git repository with <c>git fast-import</c>, one git commit per landing in seq order. Each
 /// carries the intent as its message, the agent as author and a <c>Change-Id:</c> trailer; the last exported seq is
-/// kept in the repository's config (<c>bassia.exportedSeq</c>), so the next export continues from there.
+/// told by the branch itself (its last commit's <c>Bassia-Seq</c>), so the next export continues from there.
 /// </summary>
 internal sealed class GitExporter(Monorepo monorepo)
 {
-	public async Task<(long From, long To, int Commits)> ExportAsync(string gitDir, string branch, CancellationToken ct = default)
+	/// <summary>
+	/// Writes the landings the repository lacks. <c>Checkout</c> says what happened to its files when the branch is the
+	/// one checked out there: they follow the export, so <c>git status</c> stays clean.
+	/// </summary>
+	public async Task<(long From, long To, int Commits, string? Checkout)> ExportAsync(string gitDir, string branch, CancellationToken ct = default)
 	{
 		Directory.CreateDirectory(gitDir);
+		if (await TryTextAsync(gitDir, "check-ref-format", $"refs/heads/{branch}") is null || branch.StartsWith('-'))
+		{
+			throw new GitException($"'{branch}' cannot be the name of a git branch.");
+		}
+
 		if (!Directory.Exists(Path.Combine(gitDir, ".git")) && !File.Exists(Path.Combine(gitDir, "HEAD")))
 		{
 			await GitProcess.RunAsync(gitDir, ["init", "--quiet", "--initial-branch", branch], null, ct);
 		}
 
-		long exported = 0;
-		try
+		// The branch itself says how far it goes: every landing's commit carries its seq.
+		var main = await monorepo.Repo.GetMainAsync(ct);
+		var tip = await TryTextAsync(gitDir, "rev-parse", "--verify", "--quiet", $"refs/heads/{branch}^{{commit}}");
+		var exported = tip is null ? 0 : await SeqOfAsync(gitDir, tip) ?? -1;
+		if (exported < 0 && main.Seq > 0)
 		{
-			exported = long.Parse(await GitProcess.TextAsync(gitDir, "config", "--get", "bassia.exportedSeq"), CultureInfo.InvariantCulture);
-		}
-		catch (GitException)
-		{
+			var last = await TryTextAsync(gitDir, "log", "-1", "--format=%H", "--grep=^Bassia-Seq: ", $"--committer={Committer}", $"refs/heads/{branch}");
+			throw new GitException(last is not { Length: > 0 }
+				? $"'{gitDir}' already has a branch '{branch}' that Bassia did not write, so mainline cannot be exported onto it. " +
+					"Export into a new folder, or to a new branch with -branch <name>."
+				: $"'{branch}' in '{gitDir}' has commits that Bassia did not write after {last[..10]} (added on top, amended or rebased), so it would no longer be mainline. Nothing was exported. " +
+					$"Keep them on a branch of their own ('git branch my-changes', then 'git reset --hard {last[..10]}' on '{branch}'), or export to another branch with -branch <name>.");
 		}
 
-		var main = await monorepo.Repo.GetMainAsync(ct);
+		exported = Math.Max(0, exported);
+		if (exported > 0 && (exported > main.Seq || !await IsLandingAsync(gitDir, tip!, exported, ct)))
+		{
+			throw new GitException($"'{branch}' in '{gitDir}' was exported from another monorepo, so this mainline cannot continue it. Nothing was exported. " +
+				"Export into a new folder, or to a new branch with -branch <name>.");
+		}
+
+		if (await LinkedWorktreeAsync(gitDir, branch) is { } worktree)
+		{
+			throw new GitException($"'{branch}' is checked out in '{worktree}', another worktree of this repository, whose files would not follow. Export into that folder, or to another branch with -branch <name>.");
+		}
+
+		var folder = await CheckedOutAsync(gitDir, branch, ct);
 		if (exported >= main.Seq)
 		{
-			return (exported, exported, 0);
+			return (exported, exported, 0, folder == Folder.Empty && tip is not null ? await FillAsync(gitDir, null, tip, ct) : null);
+		}
+
+		if (folder == Folder.Files && (await GitProcess.TextAsync(gitDir, "status", "--porcelain", "--untracked-files=no")).Length > 0)
+		{
+			throw new GitException($"'{gitDir}' has uncommitted changes on '{branch}', the branch this exports to. Stash them, or export to another branch with -branch <name>. Nothing was exported.");
 		}
 
 		var states = new Stack<MainState>();
@@ -385,14 +439,14 @@ internal sealed class GitExporter(Monorepo monorepo)
 			Write("\n");
 		}
 
-		async Task WriteCommitAsync(Commit commit, string trailers, IEnumerable<(string Path, Leaf? Leaf)> changes, bool from)
+		async Task WriteCommitAsync(Commit commit, string trailers, IEnumerable<(string Path, Leaf? Leaf)> changes, bool from, string fallback = "(no intent)")
 		{
 			var time = commit.Time.ToUnixTimeSeconds();
 			var agent = commit.Author.Agent;
 			Write($"commit refs/heads/{branch}\n");
 			Write($"author {Sanitize(agent)} <{Sanitize(agent).Replace(' ', '.')}@agents.bassia.invalid> {time} +0000\n");
-			Write($"committer bassia <bassia@bassia.invalid> {time} +0000\n");
-			var message = $"{(commit.Intent.Trim().Length == 0 ? "(no intent)" : commit.Intent.Trim())}\n\n{trailers}";
+			Write($"committer bassia <{Committer}> {time} +0000\n");
+			var message = $"{(commit.Intent.Trim().Length == 0 ? fallback : commit.Intent.Trim())}\n\n{trailers}";
 			Data(Encoding.UTF8.GetBytes(message));
 			if (from)
 			{
@@ -465,22 +519,111 @@ internal sealed class GitExporter(Monorepo monorepo)
 					}
 				}
 
-				await WriteCommitAsync(commit, $"Change-Id: {commit.ChangeId.Hex}\nBassia-Seq: {next.Seq}\n", fixes, false);
+				await WriteCommitAsync(commit, $"Change-Id: {commit.ChangeId.Hex}\nBassia-Seq: {next.Seq}\n", fixes, false, next.Title);
 				previous = next.Tree;
 				count++;
 				continue;
 			}
 
 			var plain = await monorepo.Repo.Trees.DiffAsync(previous, next.Tree, "", ct);
-			await WriteCommitAsync(commit, $"Change-Id: {commit.ChangeId.Hex}\nBassia-Seq: {next.Seq}\n", plain.Select(c => (c.Path, c.New)), first && exported > 0);
+			await WriteCommitAsync(commit, $"Change-Id: {commit.ChangeId.Hex}\nBassia-Seq: {next.Seq}\n", plain.Select(c => (c.Path, c.New)), first && exported > 0, next.Title);
 			first = false;
 			previous = next.Tree;
 			count++;
 		}
 
 		await GitProcess.RunAsync(gitDir, ["fast-import", "--quiet"], stream.ToArray(), ct);
-		await GitProcess.RunAsync(gitDir, ["config", "bassia.exportedSeq", main.Seq.ToString(CultureInfo.InvariantCulture)], null, ct);
-		return (exported, main.Seq, count);
+		var written = await GitProcess.TextAsync(gitDir, "rev-parse", "--verify", $"refs/heads/{branch}^{{commit}}");
+		return (exported, main.Seq, count, folder == Folder.None ? null : await FillAsync(gitDir, folder == Folder.Empty ? null : tip, written, ct));
+	}
+
+	/// <summary>Whether the repository's folder shows the exported branch: not at all, with no files yet, or with files.</summary>
+	private enum Folder
+	{
+		None,
+		Empty,
+		Files
+	}
+
+	private static async Task<Folder> CheckedOutAsync(string gitDir, string branch, CancellationToken ct)
+	{
+		if (await GitProcess.TextAsync(gitDir, "rev-parse", "--is-bare-repository") == "true"
+			|| await TryTextAsync(gitDir, "symbolic-ref", "--quiet", "HEAD") != $"refs/heads/{branch}")
+		{
+			return Folder.None;
+		}
+
+		// A folder an older bassia exported into has the commits but neither files nor an index.
+		var tracked = await GitProcess.RunAsync(gitDir, ["ls-files", "--cached"], null, ct);
+		return tracked.Length == 0 ? Folder.Empty : Folder.Files;
+	}
+
+	/// <summary>Moves the folder's files from <paramref name="from"/> (null: none) to <paramref name="to"/>; a file in the way is never overwritten.</summary>
+	private static async Task<string?> FillAsync(string gitDir, string? from, string to, CancellationToken ct)
+	{
+		from ??= Encoding.UTF8.GetString(await GitProcess.RunAsync(gitDir, ["hash-object", "-t", "tree", "-w", "--stdin"], [], ct)).Trim();
+		try
+		{
+			await GitProcess.RunAsync(gitDir, ["read-tree", "-m", "-u", from, to], null, ct);
+			return "Its files are checked out.";
+		}
+		catch (GitException ex)
+		{
+			return $"The commits are there, but its files were not updated, as others are in the way ({ex.Message}).";
+		}
+	}
+
+	private const string Committer = "bassia@bassia.invalid";
+
+	/// <summary>Whether an exported commit is this monorepo's landing <paramref name="seq"/>: they share the change id.</summary>
+	private async Task<bool> IsLandingAsync(string gitDir, string commit, long seq, CancellationToken ct)
+	{
+		var landing = await monorepo.Repo.MainAtSeqAsync(seq, ct);
+		var changeId = (await monorepo.Repo.Objects.ReadCommitAsync(landing.CommitId, ct)).ChangeId.Hex;
+		return (await GitProcess.TextAsync(gitDir, "log", "-1", "--format=%B", commit)).Split('\n').Contains("Change-Id: " + changeId);
+	}
+
+	/// <summary>The folder of a linked worktree (<c>git worktree add</c>) that has the branch checked out, other than <paramref name="gitDir"/>, or null.</summary>
+	private static async Task<string?> LinkedWorktreeAsync(string gitDir, string branch)
+	{
+		string? folder = null;
+		foreach (var line in (await GitProcess.TextAsync(gitDir, "worktree", "list", "--porcelain")).Split('\n').Select(line => line.TrimEnd('\r')))
+		{
+			if (line.StartsWith("worktree ", StringComparison.Ordinal))
+			{
+				folder = line["worktree ".Length..];
+			}
+			else if (line == $"branch refs/heads/{branch}" && folder is not null && !Core.Workspaces.WorkspaceClient.SameFolder(folder, gitDir))
+			{
+				return folder;
+			}
+		}
+
+		return null;
+	}
+
+	/// <summary>The seq of the landing a commit was exported from, or null for a commit Bassia did not write: git names whoever amends or rebases one as its committer.</summary>
+	private static async Task<long?> SeqOfAsync(string gitDir, string commit)
+	{
+		if (await GitProcess.TextAsync(gitDir, "log", "-1", "--format=%ce", commit) != Committer)
+		{
+			return null;
+		}
+
+		var trailer = (await GitProcess.TextAsync(gitDir, "log", "-1", "--format=%B", commit)).Split('\n').LastOrDefault(line => line.StartsWith("Bassia-Seq: ", StringComparison.Ordinal));
+		return long.TryParse(trailer?["Bassia-Seq: ".Length..].Trim(), CultureInfo.InvariantCulture, out var seq) ? seq : null;
+	}
+
+	internal static async Task<string?> TryTextAsync(string gitDir, params string[] args)
+	{
+		try
+		{
+			return await GitProcess.TextAsync(gitDir, args);
+		}
+		catch (GitException)
+		{
+			return null;
+		}
 	}
 
 	private static readonly System.Text.RegularExpressions.Regex LineName = new(@"^Deliver line '([^']+)'");

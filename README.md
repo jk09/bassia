@@ -42,8 +42,8 @@ Everything below runs on one machine. Azurite and PostgreSQL stand in for Azure 
 PostgreSQL, so nothing needs a cloud account. Run the commands from a checkout of this repository, in PowerShell 7.
 Each step has a Claude Code skill that does the same.
 
-1. **Install `bassia`**: `/bassia-install` (add `prerelease` for the latest pre-release), or
-   `pwsh scripts/bassia-versions.ps1 install -Prerelease`.
+1. **Install `bassia`**: `pwsh scripts/bassia-versions.ps1 install HEAD` builds and installs this checkout's version, the
+   one this README describes. `/bassia-install` picks the latest release tag, which can be older (it says by how much).
 2. **Start the containers**: `/bassia-local-cloud up`. Docker is used when it runs, local Node.js and PostgreSQL
    otherwise.
 
@@ -72,7 +72,13 @@ Each step has a Claude Code skill that does the same.
    client then creates its workspaces by block cloning from its own cache: each file's content is stored once and
    shared copy-on-write, so a new workspace costs metadata, not bytes. `bassia devdrive status -path D:\clients\a`
    tells whether a folder qualifies.
-5. **Run agents in the clients.** Each run gets its own workspace in that client, landed when it succeeds. A
+5. **Open Studio** on the same server (optional):
+
+   ```powershell
+   dotnet run --project Bassia.Studio -- -server http://127.0.0.1:8080 -token $token -run-host local   # http://127.0.0.1:5280/
+   ```
+
+6. **Run agents in the clients.** Each run gets its own workspace in that client, landed when it succeeds. A
    workspace's context-spec (`-context`) chooses which part of the monorepo it contains, so the agent sees and changes
    only that and the client fetches and caches only that: here, profiles defined in the monorepo's `.bassia.toml`
    ([context-specs](docs/reference.md#context-specs-what-a-workspace-contains)).
@@ -88,14 +94,14 @@ Each step has a Claude Code skill that does the same.
    bassia -C D:\clients\a config set -key agent.command -value 'claude --permission-mode acceptEdits --allowedTools "Bash(dotnet:*)" -p'
    ```
 
-6. **Follow and synchronize.** A client has no push or pull: mainline and workspaces live on the server, and every
+7. **Follow and synchronize.** A client has no push or pull: mainline and workspaces live on the server, and every
    client sees each landing at once. Use these commands to follow runs and land work:
    - `bassia -C D:\clients\b agent list` lists the client's runs.
    - `bassia -C D:\clients\b workspace list -all` lists every workspace, from all clients.
    - `workspace check <workspace>` and `workspace land <workspace>` land work that didn't land on its own.
    - `workspace sync <workspace>` moves an open workspace onto the newest mainline.
    - `agent replay <workspace> -land` re-runs a task whose files another landing changed first.
-7. **Stop**: `pwsh scripts/bassia-local-cloud.ps1 down` stops the server and the containers and keeps their data.
+8. **Stop**: `pwsh scripts/bassia-local-cloud.ps1 down` stops the server and the containers and keeps their data.
    `server-reset` empties the monorepo, and `down -Purge` deletes everything.
 
 ### The dev stack: everything in containers, Studio one click away
@@ -107,6 +113,7 @@ opens it (`/bassia-dev` in Claude Code):
 ```powershell
 pwsh scripts/bassia-local-cloud.ps1 dev-up      # Studio at http://127.0.0.1:5280/, the server API at http://127.0.0.1:8180
 pwsh scripts/bassia-local-cloud.ps1 dev-up      # after a change: rebuilds, recreates only what changed, keeps the data
+pwsh scripts/bassia-local-cloud.ps1 dev-up -Runs  # Studio can start agentic runs too: Claude Code, with $env:ANTHROPIC_API_KEY
 pwsh scripts/bassia-local-cloud.ps1 dev-down    # stop (-Purge also deletes the data); dev-status, dev-token, dev-logs
 ```
 
@@ -175,6 +182,9 @@ Diffs are derived, never stored; a file that shares little with its old version 
 side, instead of as a wall of hunks.
 
 ## Client-server, testable on a laptop
+
+`bassia-server` and `bassia-studio` are published from a checkout (`dotnet publish Bassia.Server -c Release -o <folder>`,
+`dotnet publish Bassia.Studio -c Release -o <folder>`) or built as images (`deploy/docker/{server,studio}.Dockerfile`).
 
 ```sh
 bassia-server -data /srv/bassia -postgres "<connection string>" -url http://0.0.0.0:8080 -token <token>          # blobs on local disk; without -token it generates one in <data>/token
@@ -246,8 +256,8 @@ run job to Azure with Terraform in one command (feature record `bassia-681e8902`
 ![Starting a run: prompt or command, workspace, leases and land-when-done.](docs/images/studio-new-run.png)
 *Starting a run: prompt or command, workspace, leases and land-when-done.*
 
-![A run's page: live output, Stop, Land, Replay on mainline and Discard.](docs/images/studio-run.png)
-*A run's page: live output, Stop, Land, Replay on mainline and Discard.*
+![A run's page: live output, Stop, Land, Replay and Discard.](docs/images/studio-run.png)
+*A run's page: live output, Stop, Land, Replay and Discard.*
 
 ## A CLI made for agents
 
@@ -275,6 +285,7 @@ imported commit lands like any agent's work. The export writes one git commit pe
 Ask Claude Code to `/bassia-install` in a checkout of this repository, or build it yourself with the .NET 10 SDK:
 
 ```sh
+git submodule update --init   # external/ContractExpressions, which the build needs
 dotnet build
 dotnet test
 dotnet test Bassia.Scenarios --filter Scenario=AgentRuns   # one user scenario, driven through the CLI

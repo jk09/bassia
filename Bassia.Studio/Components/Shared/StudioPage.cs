@@ -76,8 +76,23 @@ public abstract class StudioPage : ComponentBase, IDisposable
 	/// <summary>Loads what the page shows.</summary>
 	protected abstract Task LoadAsync();
 
+	/// <summary>Goes to another page after an action; until it is there, the buttons stay disabled, so nothing starts twice.</summary>
+	protected void GoTo(string address)
+	{
+		leaving = true;
+		Navigation.NavigateTo(address);
+	}
+
+	private bool leaving;
+
 	protected override async Task OnParametersSetAsync()
 	{
+		if (leaving)
+		{
+			// The same page, now at the new address.
+			(leaving, Busy) = (false, false);
+		}
+
 		Error = null;
 		try
 		{
@@ -89,9 +104,17 @@ public abstract class StudioPage : ComponentBase, IDisposable
 		}
 	}
 
-	/// <summary>Runs an action; its result text becomes the notice; then the page reloads.</summary>
+	/// <summary>
+	/// Runs an action; its result text becomes the notice; then the page reloads. One at a time: a second click while an
+	/// action runs, which the browser may send before the button is disabled, does nothing.
+	/// </summary>
 	protected async Task RunAsync(Func<Task<string?>> action, bool reload = true)
 	{
+		if (Busy)
+		{
+			return;
+		}
+
 		Busy = true;
 		Notice = null;
 		Error = null;
@@ -106,10 +129,11 @@ public abstract class StudioPage : ComponentBase, IDisposable
 		catch (Exception ex) when (ErrorNotice.For(ex) is { } message)
 		{
 			Error = message;
+			leaving = false;
 		}
 		finally
 		{
-			Busy = false;
+			Busy = leaving;
 		}
 	}
 }

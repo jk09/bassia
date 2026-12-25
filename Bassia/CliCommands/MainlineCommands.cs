@@ -46,7 +46,7 @@ internal static class MainlineCommands
 				["table"] = Table(["SEQ", "COMMIT", "CHANGE", "TIME", "AUTHOR", "PATHS", "INTENT"], entries.Select(entry => (IReadOnlyList<string>)
 				[
 					entry.State.Seq.ToString(), entry.State.CommitId.Short, entry.State.Commit.ChangeId.Short, Time(entry.State.Commit.Time),
-					entry.State.Commit.Author.ToString(), entry.Touched.ToString(), Short(entry.State.Commit.Intent, 50)
+					entry.State.Commit.Author.ToString(), entry.Touched.ToString(), Short(entry.State.Title, 50)
 				])),
 				["landing"] = Tables(entries, entry => Landing(entry.State, entry.Touched))
 			});
@@ -83,13 +83,14 @@ internal static class MainlineCommands
 			foreach (var record in records)
 			{
 				var patch = await monorepo.Repo.Diffs.PatchAsync(record);
-				text.Append(patch.Hunks ?? $"--- {record.OldPath ?? record.Path}\n+++ {record.Path}\n# {patch.Summary}\n");
+				text.Append(PatchText(record, patch));
 			}
 
+			ForPerson(data, records);
 			data["patch"] = new TomlText(text.Length == 0 ? "(no changes)" : text.ToString());
 		}
 
-		return Ok(invocation, $"Seq {state.Seq}: {Short(state.Commit.Intent)} ({Summary(records)}).", data);
+		return Ok(invocation, $"Seq {state.Seq}: {Short(state.Title)} ({Summary(records)}).", data);
 	}
 
 	public static async Task<int> LsAsync(Invocation invocation)
@@ -175,6 +176,16 @@ internal static class MainlineCommands
 		await monorepo.Workspaces.Service.AmendWorkingAsync(workspace.Id, commit => commit with { Tree = target.Tree }, "restore", monorepo.User);
 		var result = await monorepo.Landing.LandAsync(new LandRequest(workspace.Id, Agent: monorepo.User));
 		var data = Land(result);
+		if (result.Outcome != LandOutcome.Landed)
+		{
+			await monorepo.Workspaces.Service.CloseAsync(workspace.Id, true, monorepo.User);
+		}
+
+		if (result.Conflicts.Any(conflict => conflict.Case == "name"))
+		{
+			return Fail(invocation, $"Seq {seq} holds names that not every machine can hold: {TreeNames.Describe(result.Conflicts)}. Mainline stays as it is; restore another seq, or bring single files back in a workspace.", data);
+		}
+
 		return result.Outcome == LandOutcome.Landed
 			? Ok(invocation, $"Mainline holds the tree of seq {seq} again, as the new seq {result.Seq} (history stays linear; seq {main.Seq} and before are kept).", data)
 			: Fail(invocation, result.Message, data);
@@ -184,6 +195,11 @@ internal static class MainlineCommands
 /// <summary><c>bassia lease ...</c>: advisory leases on path prefixes, with fencing tokens.</summary>
 internal static class LeaseCommands
 {
+	private static long Token(Invocation invocation) =>
+		long.TryParse(invocation.Require("token"), out var token) ? token : throw invocation.Usage($"-token takes a number (the lease's fencing token), not '{invocation.Require("token")}'.");
+
+	private static string Prefix(Lease lease) => lease.Prefix.Length == 0 ? "/" : lease.Prefix;
+
 	public static async Task<int> ListAsync(Invocation invocation)
 	{
 		using var monorepo = Monorepo.Current();
@@ -214,7 +230,9 @@ internal static class LeaseCommands
 			Environment.GetEnvironmentVariable("BASSIA_RUN_ID")));
 		if (result.Lease is not { } lease)
 		{
-			return Fail(invocation, $"'{invocation.Require("prefix")}' is leased by others: {string.Join(", ", result.Blocking.Select(other => $"{other.Prefix} ({other.Mode.ToString().ToLowerInvariant()}, workspace {other.Owner})"))}.",
+			var names = (await monorepo.Repo.ListWorkspacesAsync()).ToDictionary(state => state.Id, state => state.Name);
+			return Fail(invocation, $"'{invocation.Require("prefix")}' is leased by others: {string.Join(", ", result.Blocking.Select(other =>
+					$"{Prefix(other)} ({other.Mode.ToString().ToLowerInvariant()}, workspace '{names.GetValueOrDefault(other.Owner, other.Owner)}' until {Time(other.Expires)})"))}. -wait <seconds> waits in line.",
 				new Dictionary<string, object?> { ["blocking"] = Tables(result.Blocking, Results.Lease) });
 		}
 
@@ -227,7 +245,7 @@ internal static class LeaseCommands
 	{
 		using var monorepo = Monorepo.Current();
 		var ttl = TimeSpan.FromSeconds(invocation.Int("ttl", monorepo.Config.GetInt("lease.ttl"), 1));
-		var lease = await monorepo.Repo.Leases.RenewAsync(invocation.Require("id"), long.Parse(invocation.Require("token")), ttl);
+		var lease = await monorepo.Repo.Leases.RenewAsync(invocation.Require("id"), Token(invocation), ttl);
 		return lease is null
 			? Fail(invocation, "The lease expired or was granted to someone else; acquire it again (a new fencing token).")
 			: Ok(invocation, $"Renewed '{lease.Prefix}' until {Time(lease.Expires)}.", Results.Lease(lease));
@@ -236,7 +254,21 @@ internal static class LeaseCommands
 	public static async Task<int> ReleaseAsync(Invocation invocation)
 	{
 		using var monorepo = Monorepo.Current();
-		await monorepo.Repo.Leases.ReleaseAsync(invocation.Require("id"), long.Parse(invocation.Require("token")));
-		return Ok(invocation, "Released the lease.");
+		var id = invocation.Require("id");
+		var token = Token(invocation);
+		// The store releases a lease that is gone or fenced off silently; a person who mistyped it would believe it released.
+		var lease = await monorepo.Repo.Leases.GetAsync(id);
+		if (lease is null)
+		{
+			return Fail(invocation, $"There is no live lease '{id}': it expired, was released, or the id is wrong. 'bassia lease list' shows the live ones.");
+		}
+
+		if (lease.Token != token)
+		{
+			return Fail(invocation, $"{token} is not the fencing token of the lease on '{Prefix(lease)}'; nothing was released.");
+		}
+
+		await monorepo.Repo.Leases.ReleaseAsync(id, token);
+		return Ok(invocation, $"Released the lease on '{Prefix(lease)}'.", Results.Lease(lease));
 	}
 }

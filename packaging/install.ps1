@@ -39,3 +39,4 @@ if ($NoModifyPath) { $arguments.NoModifyPath = $true }
 if ($Force) { $arguments.Force = $true }
 $command = if ($Check) { 'check' } else { 'install' }
 & (Join-Path $PSScriptRoot 'scripts\bassia-versions.ps1') $command @arguments
+exit $LASTEXITCODE

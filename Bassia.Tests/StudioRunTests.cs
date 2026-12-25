@@ -38,6 +38,7 @@ public sealed class StudioRunTests : IAsyncLifetime
 			Cache = temp.Combine("cache"),
 			RunHost = "local",
 			Bassia = $"\"{Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet"}\" \"{typeof(ProgramCli).Assembly.Location}\"",
+			Agent = "no-such-agent-7f3a -p",
 			Runs = temp.Combine("runs")
 		};
 		studio = new StudioApp(options);
@@ -114,6 +115,26 @@ public sealed class StudioRunTests : IAsyncLifetime
 	}
 
 	[PostgresFact]
+	public async Task ARunWhoseReportsDoNotArrive_IsShownAsItsWorkspaceRecordsIt()
+	{
+		var reportBase = Runs.ReportBase;
+		Runs.ReportBase = () => "http://127.0.0.1:1";
+		Runs.ReportGrace = TimeSpan.Zero;
+		var run = await Runs.StartAsync(new RunSpec(Command: "echo x> x.txt", Name: "unheard"), Ann);
+		Runs.ReportBase = reportBase;
+		var clock = System.Diagnostics.Stopwatch.StartNew();
+		RunView view;
+		while (StudioRunStatus.IsLive((view = Assert.Single(await Runs.ListAsync(), item => item.RunId == run.RunId)).Status))
+		{
+			Assert.True(clock.Elapsed < Patience, $"still {view.Status}");
+			await Task.Delay(200);
+		}
+
+		Assert.Equal((RunStatus.Succeeded, "unheard"), (view.Status, view.WorkspaceName));
+		Assert.NotNull(view.Finished);
+	}
+
+	[PostgresFact]
 	public async Task Stop_AsksTheJobToStop_AndKeepsWhatItChanged()
 	{
 		var command = (OperatingSystem.IsWindows() ? "echo partial> partial.txt && " : "echo partial> partial.txt && ") + LongCommand;
@@ -162,6 +183,15 @@ public sealed class StudioRunTests : IAsyncLifetime
 		await FinishedAsync(run);
 		Assert.Equal(RunStatus.Failed, run.Status);
 		Assert.Contains("trying", run.Output);
+	}
+
+	[PostgresFact]
+	public async Task ARunWhoseAgentIsMissing_SaysWhichAgent()
+	{
+		// Studio's -agent is the agent its runs start; its absence is the run's message, not only a line of its output.
+		var run = await Runs.StartAsync(new RunSpec(Prompt: "do it", Name: "no-agent"), Ann);
+		await FinishedAsync(run);
+		Assert.Contains("no-such-agent-7f3a", run.Message);
 	}
 
 	[PostgresFact]

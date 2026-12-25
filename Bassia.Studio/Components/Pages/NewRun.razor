@@ -4,11 +4,12 @@
 
 <PageTitle>New run · Bassia Studio</PageTitle>
 <h1>New agentic run</h1>
-<p class="muted">The agent works in a new workspace (or one you choose) on @(RunService.HostName ?? "no run host"). The task is recorded as the workspace's replay recipe, so a conflicting landing can be replayed on the new mainline instead of merged.</p>
+<p class="muted">The agent works in a new workspace (or one you choose) @(RunService.HostName is { } host ? $"on the run host '{host}'" : "in a clone of the server"). The task is recorded as the workspace's replay recipe, so a conflicting landing can be replayed on the new mainline instead of merged.</p>
+<UnsavedText When="() => !started && (prompt.Trim().Length > 0 || command.Trim().Length > 0)" />
 <Banner Notice="@Notice" Error="@Error" />
 @if (!RunService.Enabled)
 {
-	<p class="notice">Runs are not configured: start Studio with -run-host local or -run-host aca.</p>
+	<NoRunHost />
 }
 else if (!User.CanChange)
 {
@@ -26,7 +27,7 @@ else
 		@if (kind == "prompt")
 		{
 			<label>Prompt <textarea @bind="prompt" rows="5" placeholder="Paginate the list endpoint and update its tests"></textarea></label>
-			<label>Model <input @bind="model" placeholder="(agent.model)" /></label>
+			<label>Model <input @bind="model" placeholder="(the agent's default)" /></label>
 		}
 		else
 		{
@@ -75,6 +76,7 @@ else
 	private string leases = "";
 	private string context = "";
 	private bool land;
+	private bool started;
 	private IReadOnlyList<WorkspaceState> open = [];
 
 	protected override async Task LoadAsync()
@@ -107,7 +109,8 @@ else
 			Leases: List(leases),
 			Context: List(context).Count == 0 ? null : List(context));
 		var run = await RunService.StartAsync(spec, User);
-		Navigation.NavigateTo("/runs/" + run.RunId);
+		started = true;
+		GoTo("/runs/" + run.RunId);
 		return null;
 	}, reload: false);
 }

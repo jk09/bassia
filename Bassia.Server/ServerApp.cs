@@ -375,7 +375,7 @@ internal sealed class ServerApp : IAsyncDisposable
 
 		if (!principal.CanChange && !IsRead(request))
 		{
-			await RefuseAsync(context, $"'{principal.User}' is a reader: {request.Method} {path} changes the monorepo and needs the contributor role.");
+			await RefuseAsync(context, $"'{principal.User}' is a reader: changing the monorepo needs the contributor role, which an admin of the server grants ('bassia token issue').");
 			return;
 		}
 

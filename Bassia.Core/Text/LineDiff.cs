@@ -257,7 +257,7 @@ public static class LineDiff
 			var oldTo = Math.Min(a.Count, last.OldStart + last.OldCount + context);
 			var newFrom = Math.Max(0, first.NewStart - context);
 			var newTo = Math.Min(b.Count, last.NewStart + last.NewCount + context);
-			text.Append($"@@ -{oldFrom + 1},{oldTo - oldFrom} +{newFrom + 1},{newTo - newFrom} @@\n");
+			text.Append($"@@ -{(oldTo == oldFrom ? oldFrom : oldFrom + 1)},{oldTo - oldFrom} +{(newTo == newFrom ? newFrom : newFrom + 1)},{newTo - newFrom} @@\n");
 			var oi = oldFrom;
 			var ni = newFrom;
 			foreach (var op in ops.Where(op => op.OldStart + op.OldCount > oldFrom && op.OldStart < oldTo || op.Kind == DiffOpKind.Insert && op.OldStart >= oldFrom && op.OldStart <= oldTo))
@@ -393,22 +393,4 @@ public static class TextMerge
 
 	private static List<string> Slice(IReadOnlyList<string> lines, int from, int to) =>
 		lines.Skip(from).Take(Math.Max(0, to - from)).ToList();
-
-	/// <summary>The conflict markers <see cref="Merge"/> writes, for materializing a conflict in a workspace.</summary>
-	public static string Materialize(string? baseText, IReadOnlyList<(string Label, string? Text)> sides)
-	{
-		var text = new StringBuilder();
-		text.Append("<<<<<<< ").Append(sides[0].Label).Append('\n').Append(Body(sides[0].Text));
-		text.Append("||||||| base\n").Append(Body(baseText));
-		for (var index = 1; index < sides.Count; index++)
-		{
-			text.Append("=======\n").Append(Body(sides[index].Text));
-		}
-
-		text.Append(">>>>>>> ").Append(sides[^1].Label).Append('\n');
-		return text.ToString();
-	}
-
-	private static string Body(string? text) =>
-		text is null ? "" : text.EndsWith('\n') || text.Length == 0 ? text : text + "\n";
 }

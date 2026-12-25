@@ -29,6 +29,11 @@ else
 
 	private async Task ConfirmAsync()
 	{
+		if (!asking || Disabled)
+		{
+			return; // a double click: the first one is already at work
+		}
+
 		asking = false;
 		await OnConfirm.InvokeAsync();
 	}

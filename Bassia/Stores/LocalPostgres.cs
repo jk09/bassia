@@ -25,6 +25,51 @@ internal static partial class LocalPostgres
 		}
 	}
 
+	/// <summary>Why <paramref name="connection"/> is not a connection string that names a server, or null when it is one.</summary>
+	public static string? Problem(string connection)
+	{
+		const string Example = "\"Host=localhost;Username=postgres;Password=...;Database=bassia\"";
+		try
+		{
+			return new NpgsqlConnectionStringBuilder(connection).Host is { Length: > 0 } ? null : $"The PostgreSQL connection string names no Host; it looks like {Example}.";
+		}
+		catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidCastException)
+		{
+			return $"That is not a PostgreSQL connection string ({ex.Message.TrimEnd('.')}); it looks like {Example}.";
+		}
+	}
+
+	/// <summary>Fails when the PostgreSQL given (else BASSIA_POSTGRES) cannot be used, before anything is created.</summary>
+	public static void Probe(string? given)
+	{
+		if ((given ?? Environment.GetEnvironmentVariable("BASSIA_POSTGRES")) is not { Length: > 0 } connection)
+		{
+			return;
+		}
+
+		using var probe = Open(connection);
+	}
+
+	private static NpgsqlConnection Open(string connection)
+	{
+		if (Problem(connection) is { } problem)
+		{
+			throw new MonorepoException(problem);
+		}
+
+		var opened = new NpgsqlConnection(connection);
+		try
+		{
+			opened.Open();
+			return opened;
+		}
+		catch (NpgsqlException ex)
+		{
+			opened.Dispose();
+			throw new MonorepoException($"Cannot use the local PostgreSQL: {ex.Message}");
+		}
+	}
+
 	/// <summary>
 	/// The connection string for this monorepo's schema (created if missing).
 	/// </summary>
@@ -41,19 +86,16 @@ internal static partial class LocalPostgres
 		}
 
 		var connection = config.GetOrNull(ConfigKey)
-			?? throw new MonorepoException("No local PostgreSQL is configured: set postgres.connection ('bassia config set -key postgres.connection -value <connection string>') or BASSIA_POSTGRES.");
+			?? throw new MonorepoException("No local PostgreSQL is configured: run 'bassia config set postgres.connection <connection string>' in this folder, or set BASSIA_POSTGRES.");
 		try
 		{
-			using (var admin = new NpgsqlConnection(connection))
-			{
-				admin.Open();
-				using var create = new NpgsqlCommand($"CREATE SCHEMA IF NOT EXISTS {schema}", admin);
-				create.ExecuteNonQuery();
-			}
+			using var admin = Open(connection);
+			using var create = new NpgsqlCommand($"CREATE SCHEMA IF NOT EXISTS {schema}", admin);
+			create.ExecuteNonQuery();
 		}
 		catch (NpgsqlException ex)
 		{
-			throw new MonorepoException($"Cannot reach the local PostgreSQL: {ex.Message}");
+			throw new MonorepoException($"Cannot use the local PostgreSQL: {ex.Message}");
 		}
 
 		return new NpgsqlConnectionStringBuilder(connection) { SearchPath = schema, MaxPoolSize = 20 }.ToString();

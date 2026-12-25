@@ -27,6 +27,19 @@ public static class Format
 	/// <summary>A query string value, escaped.</summary>
 	public static string Q(string value) => Uri.EscapeDataString(value);
 
+	/// <summary>A path from an address, made canonical; the root when it cannot be a path.</summary>
+	public static string Path(string? query)
+	{
+		try
+		{
+			return PathNames.Normalize(query ?? "");
+		}
+		catch (ArgumentException)
+		{
+			return "";
+		}
+	}
+
 	/// <summary>The link to a path in the depot browser at a seq (or now).</summary>
 	public static string DepotLink(string path, long? seq = null) =>
 		"/depot?path=" + Q(path) + (seq is { } at ? "&seq=" + at.ToString(CultureInfo.InvariantCulture) : "");

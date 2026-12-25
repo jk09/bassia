@@ -61,11 +61,6 @@ internal static class WorkspaceCommands
 		using var monorepo = Monorepo.Current();
 		var state = await monorepo.Repo.ResolveWorkspaceAsync(invocation.Require("workspace"));
 		var path = invocation.Get("path") is { } given ? Path.GetFullPath(given) : monorepo.DefaultWorkspacePath(state.Name);
-		if (Directory.Exists(path) && Directory.EnumerateFileSystemEntries(path).Any())
-		{
-			return Fail(invocation, $"'{path}' is not empty; give an empty folder with -path.");
-		}
-
 		var local = await monorepo.Workspaces.CheckOutAsync(state, path, monorepo.IsLazy(invocation.Get("materialize")));
 		var data = await WorkspaceAsync(monorepo.Repo, (await monorepo.Repo.FindWorkspaceAsync(state.Id))!);
 		return Ok(invocation, $"Checked out workspace '{state.Name}' into '{local.Root}'." + Materialization(local, data), data);
@@ -330,7 +325,10 @@ internal static class WorkspaceCommands
 		var snapshot = await monorepo.Workspaces.SnapshotAsync(state);
 		state = snapshot.Workspace;
 		var records = await DiffAsync(monorepo, state);
-		var conflicts = records.Where(record => record.New?.Kind == EntryKind.Conflict).Select(record => record.Path).ToList();
+		// A conflict whose file was edited but still holds markers is stored as text; it is as unresolved as before.
+		var unresolved = monorepo.Workspaces.Unresolved(state).ToHashSet(StringComparer.Ordinal);
+		bool IsConflict(DiffRecord record) => record.New is not null && (record.New.Kind == EntryKind.Conflict || unresolved.Contains(record.Path));
+		var conflicts = records.Where(IsConflict).Select(record => record.Path).ToList();
 		var data = new Dictionary<string, object?>
 		{
 			["workspace"] = state.Name,
@@ -341,20 +339,32 @@ internal static class WorkspaceCommands
 			["conflicts"] = conflicts.Count == 0 ? null : conflicts,
 			["table"] = Table(["STATUS", "PATH", "SIZE"], records.Select(record => (IReadOnlyList<string>)
 			[
-				record.New?.Kind == EntryKind.Conflict ? "conflict" : record.Status,
+				IsConflict(record) ? "conflict" : record.Status,
 				record.OldPath is null ? record.Path : $"{record.OldPath} -> {record.Path}",
 				record.New is null ? "-" : Size(record.New.Size)
 			])),
 			["change"] = Tables(records, Diff)
 		};
 		return Ok(invocation, $"Workspace '{state.Name}' against its base (seq {state.Record.BaseSeq}): {Summary(records)}" +
-			$"{(conflicts.Count > 0 ? $"; {conflicts.Count} unresolved conflict(s)" : "")}.", data);
+			$"{(conflicts.Count > 0 ? $"; {conflicts.Count} unresolved conflict(s): edit each file, remove its marker lines, then land" : "")}.{ClosedNote(monorepo, state)}", data);
 	}
+
+	/// <summary>What to know about the folder of a workspace that is no longer open, and how to go on; empty for an open one.</summary>
+	private static string ClosedNote(Monorepo monorepo, WorkspaceState state) => state.IsOpen
+		? ""
+		: (monorepo.Workspaces.Local(state) is { } local ? $" It is {state.Record.Status}: edits in '{local.Root}' are no longer recorded." : $" It is {state.Record.Status}.") +
+			" Go on in a new workspace ('bassia workspace create -name <name>')" +
+			(monorepo.Workspaces.Local(state) is null ? "." : $"; 'bassia workspace close {state.Name} -remove' deletes this folder.");
 
 	public static async Task<int> SnapshotAsync(Invocation invocation)
 	{
 		using var monorepo = Monorepo.Current();
 		var state = await monorepo.WorkspaceAsync(invocation.Get("workspace"));
+		if (!state.IsOpen)
+		{
+			return Fail(invocation, $"Workspace '{state.Name}' is {state.Record.Status}, so nothing was snapshotted.{ClosedNote(monorepo, state)}");
+		}
+
 		var snapshot = await monorepo.Workspaces.SnapshotAsync(state);
 		if (!snapshot.Local)
 		{
@@ -404,9 +414,10 @@ internal static class WorkspaceCommands
 					["binary"] = patch.Binary,
 					["summary"] = patch.Summary
 				});
-				text.Append(patch.Hunks ?? $"--- {record.OldPath ?? record.Path}\n+++ {record.Path}\n# {patch.Summary}\n");
+				text.Append(PatchText(record, patch));
 			}
 
+			ForPerson(data, records);
 			data["file"] = files;
 			data["patch"] = new TomlText(text.Length == 0 ? "(no changes)" : text.ToString());
 		}
@@ -436,28 +447,60 @@ internal static class WorkspaceCommands
 	{
 		using var monorepo = Monorepo.Current();
 		var state = await monorepo.WorkspaceAsync(invocation.Get("workspace"));
-		var result = await monorepo.Workspaces.LandAsync(state, Request(invocation, state, dryRun: true));
+		var result = await monorepo.Workspaces.LandAsync(state, Request(invocation, state, dryRun: true), invocation.Has("allow-markers"));
 		var data = Land(result);
 		data["workspace"] = state.Name;
 		data["can_land"] = result.Outcome is LandOutcome.WouldLand or LandOutcome.Nothing;
-		data["next"] = result.Outcome switch
-		{
-			LandOutcome.WouldLand => $"bassia workspace land {state.Name}",
-			LandOutcome.NeedsReplay => $"bassia agent replay {state.Name}   (or: bassia workspace sync {state.Name}, resolve, land)",
-			LandOutcome.Conflict => $"resolve the conflicts in '{state.Record.Path}', then bassia workspace land {state.Name}",
-			_ => null
-		};
+		data["next"] = await NextAsync(monorepo, state, result);
 		return Ok(invocation, result.Message, data);
+	}
+
+	/// <summary>The command that takes a refused (or possible) landing further, or null when there is none to name.</summary>
+	private static async Task<string?> NextAsync(Monorepo monorepo, WorkspaceState state, LandResult result)
+	{
+		switch (result.Outcome)
+		{
+			case LandOutcome.WouldLand:
+				return $"bassia workspace land {state.Name}";
+			case LandOutcome.NeedsReplay:
+				var recipe = (await monorepo.Repo.Objects.ReadCommitAsync(state.Record.Working)).Recipe;
+				return recipe is not null && (recipe.Prompt ?? recipe.Command) is not null
+					? $"bassia agent replay {state.Name}   (or: bassia workspace sync {state.Name}, resolve, land)"
+					: $"bassia workspace sync {state.Name}, resolve what it reports, then bassia workspace land {state.Name}";
+			case LandOutcome.Conflict:
+				return result.Conflicts.Any(conflict => conflict.Case == "unresolved")
+					? $"resolve the conflicts in '{state.Record.Path}', then bassia workspace land {state.Name}"
+					: $"bassia workspace sync {state.Name}, resolve the conflicts in '{state.Record.Path}', then bassia workspace land {state.Name}";
+			case LandOutcome.Rejected when result.Conflicts.FirstOrDefault(conflict => conflict.Case == "line") is { } owned:
+				var lines = (await new LineService(monorepo.Repo).ListAsync()).ToList();
+				return LineService.OwnerOf(lines, owned.Path) is { } owner
+					? $"bassia workspace create <name> -on {owner.Name}, make the change there, then bassia workspace land <name> and bassia line deliver {owner.Name}"
+					: null;
+			case LandOutcome.Rejected when result.Conflicts.Any(conflict => conflict.Policy == LeaseEnforcement.LeaseRequired):
+				var policy = await RepoPolicy.LoadAsync(monorepo.Repo.Trees, (await monorepo.Repo.GetMainAsync()).Tree);
+				var prefixes = result.Conflicts.Select(conflict => policy.LeasePrefixFor(conflict.Path)).OfType<string>().Distinct().ToList();
+				return string.Join(", ", prefixes.Select(prefix => $"bassia lease acquire {prefix} -workspace {state.Name}")) +
+					$", then bassia workspace land {state.Name} -lease-token <id>:<token> (each acquire prints its own as land_with)";
+			default:
+				return null;
+		}
 	}
 
 	public static async Task<int> LandAsync(Invocation invocation)
 	{
 		using var monorepo = Monorepo.Current();
 		var state = await monorepo.WorkspaceAsync(invocation.Get("workspace"));
-		var result = await monorepo.Workspaces.LandAsync(state, Request(invocation, state, dryRun: false));
+		var result = await monorepo.Workspaces.LandAsync(state, Request(invocation, state, dryRun: false), invocation.Has("allow-markers"));
 		var data = Land(result);
 		data["workspace"] = state.Name;
-		return LandOutcome.IsSuccess(result.Outcome) ? Ok(invocation, result.Message, data) : Fail(invocation, result.Message, data);
+		if (!LandOutcome.IsSuccess(result.Outcome))
+		{
+			data["next"] = await NextAsync(monorepo, state, result);
+			return Fail(invocation, result.Message, data);
+		}
+
+		var after = await monorepo.Repo.FindWorkspaceAsync(state.Id) ?? state;
+		return Ok(invocation, result.Message + (after.IsOpen ? "" : ClosedNote(monorepo, after)), data);
 	}
 
 	public static async Task<int> SyncAsync(Invocation invocation)
@@ -478,17 +521,20 @@ internal static class WorkspaceCommands
 			? $"Workspace '{state.Name}' is already on its newest base (seq {result.ToSeq})."
 			: result.Conflicts.Count == 0
 				? $"Rebased workspace '{state.Name}' from seq {result.FromSeq} onto seq {result.ToSeq}{(result.Merged.Count > 0 ? $", {result.Merged.Count} path(s) merged" : "")}."
-				: $"Rebased workspace '{state.Name}' onto seq {result.ToSeq} with {result.Conflicts.Count} conflict(s), written with markers: resolve them, then land.", data);
+				: $"Rebased workspace '{state.Name}' onto seq {result.ToSeq} with {result.Conflicts.Count} conflict(s), written with markers: {string.Join(", ", result.Conflicts.Take(5))}{(result.Conflicts.Count > 5 ? ", ..." : "")}. " +
+					"Edit each file to what it should be, remove the marker lines, then land.", data);
 	}
 
 	public static async Task<int> UndoAsync(Invocation invocation)
 	{
 		using var monorepo = Monorepo.Current();
 		var state = await monorepo.WorkspaceAsync(invocation.Get("workspace"));
-		var description = state.Operation.Description;
 		var (after, oldTree, newTree) = await monorepo.Workspaces.UndoAsync(state);
 		var changed = await monorepo.Repo.Trees.DiffAsync(oldTree, newTree);
-		return Ok(invocation, $"Undid '{description}' in workspace '{state.Name}' ({changed.Count} path(s) changed back). Undo again to redo.",
+		var undone = after.Operation.Description;
+		var done = undone.StartsWith("redo ", StringComparison.Ordinal) ? $"Redid '{undone[5..]}'" : $"Undid '{undone[5..]}'";
+		var reopened = !state.IsOpen && after.IsOpen ? $" The workspace is open again{(state.Record.Status == WorkspaceStatus.Landed ? "; what it landed stays on mainline" : "")}." : "";
+		return Ok(invocation, $"{done} in workspace '{state.Name}' ({changed.Count} path(s) changed). Undo again to go back.{reopened}",
 			await WorkspaceAsync(monorepo.Repo, after));
 	}
 
@@ -535,6 +581,18 @@ internal static class WorkspaceCommands
 	{
 		using var monorepo = Monorepo.Current();
 		var state = await monorepo.WorkspaceAsync(invocation.Get("workspace"));
+		if (invocation.Has("remove") && !invocation.Has("force"))
+		{
+			// An open workspace's edits are recorded first, as every command does; a closed one records nothing any more.
+			state = (await monorepo.Workspaces.SnapshotAsync(state)).Workspace;
+			if (await monorepo.Workspaces.UnrecordedAsync(state) is { Count: > 0 } lost)
+			{
+				return Fail(invocation, $"Workspace '{state.Name}' is {state.Record.Status}, and its folder has {lost.Count} edit(s) that are recorded nowhere: " +
+					$"{Core.Workspaces.ContextBoundaryException.List(lost)}. Copy them into an open workspace, or delete them with the folder: 'bassia workspace close {state.Name} -remove -force'.",
+					new Dictionary<string, object?> { ["workspace"] = state.Name, ["path"] = lost });
+			}
+		}
+
 		var closed = await monorepo.Workspaces.Service.CloseAsync(state.Id, invocation.Has("abandon"), monorepo.User);
 		var removed = false;
 		if (invocation.Has("remove"))
@@ -548,8 +606,32 @@ internal static class WorkspaceCommands
 			await monorepo.Workspaces.UnmountAsync(state);
 		}
 
-		return Ok(invocation, $"Workspace '{state.Name}' is {closed.Record.Status}{(removed ? " and its folder is removed" : "")}. Its operations stay recoverable until retention ends.",
+		var elsewhere = invocation.Has("remove") && !removed && state.Record.Path is { } left ? $" Its folder '{left}' on {state.Record.Host} belongs to another client or is gone: nothing was removed here." : "";
+		return Ok(invocation, $"Workspace '{state.Name}' is {closed.Record.Status}{(removed ? " and its folder is removed" : "")}.{elsewhere} Its operations stay recoverable until retention ends.",
 			await WorkspaceAsync(monorepo.Repo, closed));
+	}
+
+	/// <summary><c>bassia workspace revert [&lt;workspace&gt;] (-path &lt;p&gt;,... | -all)</c>: drops edits of the folder that no snapshot holds.</summary>
+	public static async Task<int> RevertAsync(Invocation invocation)
+	{
+		using var monorepo = Monorepo.Current();
+		var state = await monorepo.WorkspaceAsync(invocation.Get("workspace"));
+		if (invocation.Has("path") == invocation.Has("all"))
+		{
+			return Fail(invocation, "Say which edits to drop: -path <files or folders>, or -all.");
+		}
+
+		var reverted = await monorepo.Workspaces.RevertAsync(state, invocation.Has("all") ? null : invocation.List("path"));
+		var count = reverted.Restored.Count + reverted.Removed.Count;
+		var done = string.Join(" ", new[]
+		{
+			reverted.Restored.Count > 0 ? $"Put {reverted.Restored.Count} file(s) of workspace '{state.Name}' back as last recorded: {Core.Workspaces.ContextBoundaryException.List(reverted.Restored)}." : "",
+			reverted.Removed.Count > 0 ? $"Removed {reverted.Removed.Count} new file(s) that were not recorded: {Core.Workspaces.ContextBoundaryException.List(reverted.Removed)}." : ""
+		}.Where(text => text.Length > 0));
+		return Ok(invocation, count == 0
+				? $"Nothing to put back in workspace '{state.Name}': those files are as last recorded. 'bassia workspace undo' takes back what is recorded."
+				: done,
+			new Dictionary<string, object?> { ["workspace"] = state.Name, ["restored"] = reverted.Restored, ["removed"] = reverted.Removed });
 	}
 
 	/// <summary><c>bassia workspace mount [&lt;workspace&gt;]</c>: serves a lazy folder again (after a restart).</summary>

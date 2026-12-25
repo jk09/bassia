@@ -34,6 +34,9 @@ public sealed class Diffs(Trees trees)
 	/// <summary>Below this share of common content a modified file is reviewed as rewritten.</summary>
 	public const double RewriteThreshold = 0.5;
 
+	/// <summary>The most lines (old and new) a rewritten file may have and still be shown whole.</summary>
+	public const int RewriteLines = 2000;
+
 	private ObjectAccess Objects => trees.Objects;
 
 	public async Task<IReadOnlyList<DiffRecord>> DiffAsync(ObjectId? oldTree, ObjectId? newTree, bool detectRenames = true, CancellationToken ct = default)
@@ -149,9 +152,18 @@ public sealed class Diffs(Trees trees)
 		var summary = rewritten
 			? $"rewritten: {Math.Round(similarity * 100)}% of lines kept, {oldLines.Length} -> {newLines.Length} lines"
 			: null;
-		return new FilePatch(record, rewritten, false, added, deleted, rewritten ? null : LineDiff.Unified(oldPath, newPath, oldLines, newLines, context), summary);
+		return new FilePatch(record, rewritten, false, added, deleted, rewritten ? null : LineDiff.Unified(oldPath, newPath, oldLines, newLines, context), summary,
+			rewritten && oldLines.Length + newLines.Length <= RewriteLines ? Rewrite(oldPath, newPath, oldLines, newLines) : null);
 	}
+
+	/// <summary>A rewritten file as one hunk: the whole old version, then the whole new one.</summary>
+	private static string Rewrite(string oldPath, string newPath, string[] oldLines, string[] newLines) =>
+		$"--- {oldPath}\n+++ {newPath}\n@@ -1,{oldLines.Length} +1,{newLines.Length} @@\n" +
+		string.Concat(oldLines.Select(line => $"-{line}\n")) + string.Concat(newLines.Select(line => $"+{line}\n"));
 }
 
-/// <summary>A file's review form: line statistics and either hunks or (rewritten, binary) a summary.</summary>
-public sealed record FilePatch(DiffRecord Record, bool Rewritten, bool Binary, int Added, int Deleted, string? Hunks, string? Summary);
+/// <summary>
+/// A file's review form: line statistics and either hunks or (rewritten, binary) a summary. <see cref="Rewrite"/> is a
+/// rewritten file's old version followed by its new one, unless they are too long to show.
+/// </summary>
+public sealed record FilePatch(DiffRecord Record, bool Rewritten, bool Binary, int Added, int Deleted, string? Hunks, string? Summary, string? Rewrite = null);

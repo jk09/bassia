@@ -139,6 +139,23 @@ internal static class Results
 		["similarity"] = record.Similarity
 	};
 
+	/// <summary>A file's part of a <c>-patch</c>: its hunks, a rewritten file's two versions, or a summary (binary, mode).</summary>
+	public static string PatchText(DiffRecord record, FilePatch patch) =>
+		patch.Hunks ?? (patch.Rewrite is { } rewrite
+			? $"# {record.Path}: {patch.Summary}\n{rewrite}"
+			: $"--- {record.OldPath ?? record.Path}\n+++ {record.Path}\n# {patch.Summary}\n");
+
+	/// <summary>With <c>-human</c>, a patch's changes are a short table: the ids and sizes of every record would bury the patch.</summary>
+	public static void ForPerson(Dictionary<string, object?> data, IReadOnlyList<DiffRecord> records)
+	{
+		if (HumanOutput.Enabled)
+		{
+			data.Remove("change");
+			data["table"] = Table(["STATUS", "PATH"], records.Select(record => (IReadOnlyList<string>)
+				[record.Status, record.OldPath is null ? record.Path : $"{record.OldPath} -> {record.Path}"]));
+		}
+	}
+
 	public static Dictionary<string, object?> Operation(OperationEntry entry) => new()
 	{
 		["id"] = entry.Id.Hex,

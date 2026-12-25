@@ -6,9 +6,9 @@
 			<td><a href="/log/@entry.Seq">@entry.Seq</a></td>
 			<td>@Format.Time(entry.Commit.Time)</td>
 			<td>@entry.Commit.Author</td>
-			<td class="id">@(entry.Operation.Workspace ?? "-")</td>
+			<td class="id">@if (entry.Operation.Workspace is { } workspace) { <a href="/workspaces/@Format.Q(workspace)">@(entry.WorkspaceName ?? workspace)</a> } else { <text>-</text> }</td>
 			<td class="id">@entry.Commit.ChangeId.Short</td>
-			<td>@Format.FirstLine(entry.Commit.Intent)@if (entry.Commit.MachineMerged){<span class="pill">machine-merged</span>}</td>
+			<td>@Format.FirstLine(entry.Title)@if (entry.Commit.MachineMerged){<span class="pill">machine-merged</span>}</td>
 		</tr>
 	}
 </table>

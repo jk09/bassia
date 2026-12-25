@@ -21,6 +21,9 @@ internal static partial class HumanOutput
 
 	private const string Indent = "  ";
 
+	/// <summary>Keys whose text is a command line: printed as code, so it can be copied as it is.</summary>
+	private static readonly HashSet<string> CommandKeys = ["usage", "examples", "land_with"];
+
 	public static string Render(IReadOnlyDictionary<string, object?> payload)
 	{
 		var builder = new StringBuilder();
@@ -28,7 +31,7 @@ internal static partial class HumanOutput
 		var headline = failed ? payload["error"] : payload.GetValueOrDefault("message");
 		if (headline is not null)
 		{
-			var lines = Scalar(headline).Replace("\r\n", "\n").TrimEnd('\n').Split('\n').Select(Escape);
+			var lines = Scalar(headline).Replace("\r\n", "\n").TrimEnd('\n').Split('\n').Select(line => Escape(line));
 			builder.Append(failed ? "**error:** " : "").Append(string.Join("\\\n", lines)).Append("\n\n");
 		}
 
@@ -83,7 +86,7 @@ internal static partial class HumanOutput
 				AppendHeading(builder, key);
 				foreach (var item in strings)
 				{
-					builder.Append("- ").Append(Escape(item)).Append('\n');
+					builder.Append("- ").Append(Text(key, item)).Append('\n');
 				}
 
 				builder.Append('\n');
@@ -128,7 +131,7 @@ internal static partial class HumanOutput
 					builder.Append(pad).Append("- ").Append(Key(key)).Append('\n');
 					foreach (var item in strings)
 					{
-						builder.Append(pad).Append(Indent).Append("- ").Append(Escape(item)).Append('\n');
+						builder.Append(pad).Append(Indent).Append("- ").Append(Text(key, item)).Append('\n');
 					}
 
 					break;
@@ -143,7 +146,7 @@ internal static partial class HumanOutput
 	{
 		if (!text.Contains('\n'))
 		{
-			builder.Append(pad).Append("- ").Append(Key(key)).Append(' ').Append(Escape(text)).Append('\n');
+			builder.Append(pad).Append("- ").Append(Key(key)).Append(' ').Append(Text(key, text)).Append('\n');
 			return;
 		}
 
@@ -163,11 +166,11 @@ internal static partial class HumanOutput
 			return;
 		}
 
-		builder.Append("| ").Append(string.Join(" | ", columns.Select(Escape))).Append(" |\n");
+		builder.Append("| ").Append(string.Join(" | ", columns.Select(column => Escape(column, cell: true)))).Append(" |\n");
 		builder.Append("| ").Append(string.Join(" | ", columns.Select(_ => "---"))).Append(" |\n");
 		foreach (var entry in entries)
 		{
-			var cells = columns.Select(column => entry.TryGetValue(column, out var cell) && cell is not null ? Escape(Scalar(cell)) : "");
+			var cells = columns.Select(column => entry.TryGetValue(column, out var cell) && cell is not null ? Escape(Scalar(cell), cell: true) : "");
 			builder.Append("| ").Append(string.Join(" | ", cells)).Append(" |\n");
 		}
 	}
@@ -213,11 +216,53 @@ internal static partial class HumanOutput
 
 	private static string Key(string key) => $"**{Escape(key)}:**";
 
+	private static string Text(string key, string text) => CommandKeys.Contains(key) && text.Length > 0 ? Code(text, false) : Escape(text);
+
 	/// <summary>
-	/// Backslash-escapes what a Markdown reader would take for markup (<c>&lt;path&gt;</c> would vanish as an HTML tag),
-	/// but leaves an underscore inside a word alone, so <c>rest_of_line</c> stays readable.
+	/// Text that a Markdown reader shows as written and a person reads without noise. What looks like code - a quoted
+	/// bassia command line, a placeholder such as <c>&lt;path&gt;</c> (which would vanish as an HTML tag), a glob such as
+	/// <c>*.md</c> (which would open emphasis) - becomes a code span; of the rest, only characters that would be taken
+	/// for markup where they stand get a backslash.
 	/// </summary>
-	private static string Escape(string text) => EmphasisUnderscore().Replace(MarkupCharacter().Replace(text, "\\$0"), "\\_");
+	private static string Escape(string text, bool cell = false)
+	{
+		var builder = new StringBuilder();
+		var at = 0;
+		foreach (Match match in CodeLike().Matches(text))
+		{
+			var code = match.Groups["command"] is { Success: true } command ? command.Value : match.Value;
+			var tail = "";
+			if (code.Length == match.Length)
+			{
+				var trimmed = code.TrimEnd('.', ':', '!', '?');
+				(code, tail) = (trimmed, code[trimmed.Length..]);
+			}
+
+			builder.Append(EscapePlain(text[at..match.Index], cell)).Append(code.Any(char.IsLetterOrDigit) || code.Contains('/') ? Code(code, cell) : EscapePlain(code, cell)).Append(tail);
+			at = match.Index + match.Length;
+		}
+
+		return builder.Append(EscapePlain(text[at..], cell)).ToString();
+	}
+
+	private static string EscapePlain(string text, bool cell)
+	{
+		text = MarkupCharacter().Replace(text, "\\$0");
+		if (text.Contains("](", StringComparison.Ordinal))
+		{
+			text = text.Replace("[", "\\[", StringComparison.Ordinal);
+		}
+
+		return EmphasisUnderscore().Replace(cell ? text.Replace("|", "\\|", StringComparison.Ordinal) : text, "\\_");
+	}
+
+	/// <summary>A code span, fenced by more backticks than the text holds; in a table cell a bar is still escaped.</summary>
+	private static string Code(string text, bool cell)
+	{
+		var fence = new string('`', TickRun().Matches(text).Select(match => match.Length).DefaultIfEmpty(0).Max() + 1);
+		var pad = text.StartsWith('`') || text.EndsWith('`') ? " " : "";
+		return fence + pad + (cell ? text.Replace("|", "\\|", StringComparison.Ordinal) : text) + pad + fence;
+	}
 
 	private static string Scalar(object? value) => value switch
 	{
@@ -226,7 +271,12 @@ internal static partial class HumanOutput
 		_ => value?.ToString() ?? ""
 	};
 
-	[GeneratedRegex(@"[\\`*<>\[\]|]")]
+	/// <summary>A bassia command line in single quotes, or a word with a <c>&lt;placeholder&gt;</c>, <c>*</c> or <c>|</c> in it.</summary>
+	[GeneratedRegex(@"'(?<command>bassia(-server|-studio)? [^'`\n]*)'|[^\s'""(),;`]*(<[^<>`\n]*>|[<>*|])(<[^<>`\n]*>|[^\s'""(),;`])*")]
+	private static partial Regex CodeLike();
+
+	/// <summary>A backtick, asterisk or angle bracket, or a backslash that would escape what follows it.</summary>
+	[GeneratedRegex(@"[`*<]|\\(?=[!-/:-@\[-`{-~])")]
 	private static partial Regex MarkupCharacter();
 
 	[GeneratedRegex(@"(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])")]

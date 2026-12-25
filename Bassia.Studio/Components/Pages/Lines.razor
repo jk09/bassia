@@ -41,12 +41,12 @@ else
 @if (User.CanChange)
 {
 	<h2>New line</h2>
-	<div class="form">
+	<form class="form" @onsubmit="CreateAsync">
 		<label>Name <input @bind="name" placeholder="api" /></label>
 		<label>Context-spec <input class="context" @bind="context" placeholder="api/, ~*, ~libs/shared/  or  @@profile" /></label>
 		<label>Intent <input @bind="intent" placeholder="What the line is for" /></label>
-		<div><button class="btn primary" disabled="@Busy" @onclick="CreateAsync">Create</button></div>
-	</div>
+		<div><button class="btn primary" disabled="@Busy" type="submit">Create</button></div>
+	</form>
 	<p class="muted">Writable rules (<code>api/</code>) are the line's subtree; <code>~</code> rules (<code>~*</code>, <code>~libs/</code>) are read-only;
 		<code>!</code> rules exclude. Lines own disjoint subtrees.</p>
 }
@@ -73,7 +73,7 @@ else
 	{
 		var line = await Actions.CreateLineAsync(name, context.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), intent);
 		name = context = intent = "";
-		Navigation.NavigateTo($"/lines/{Format.Q(line.Id)}");
+		GoTo($"/lines/{Format.Q(line.Id)}");
 		return $"Created line '{line.Name}'.";
 	});
 }

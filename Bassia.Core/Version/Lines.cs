@@ -113,7 +113,7 @@ public sealed class LineService(Repository repo)
 	{
 		if (context.IsAll || !context.HasWritable)
 		{
-			throw new VersionException($"A line needs a context-spec with writable rules naming its subtree (e.g. -context \"api/,~*\"), not '{context}'.");
+			throw new VersionException($"A line needs a context-spec with writable rules naming its subtree (such as api/,~*: owns api/, reads the rest); '{context}' names none.");
 		}
 
 		await CheckOverlapAsync(name, context, null, ct);

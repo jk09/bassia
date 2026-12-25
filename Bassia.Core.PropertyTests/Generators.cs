@@ -2,12 +2,28 @@ namespace Bassia.Core.PropertyTests;
 
 using Bassia.Core.Model;
 using Bassia.Core.Storage;
+using Bassia.Core.Text;
 
 /// <summary>A path as a user or caller may write it: valid or not, with either separator and stray slashes.</summary>
 public sealed record RawPath(string Value)
 {
 	public override string ToString() => $"\"{Value.Replace("\0", "\\0", StringComparison.Ordinal)}\"";
 }
+
+/// <summary>A text whose lines often are, or almost are, conflict markers.</summary>
+public sealed record MarkedText(string Value)
+{
+	public override string ToString() => "\"" + Value.Replace("\r", "\\r", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal) + "\"";
+}
+
+/// <summary>A path whose names are often ones the ignore rules or the marker rule look at.</summary>
+public sealed record RecordedPath(string Value)
+{
+	public override string ToString() => $"\"{Value}\"";
+}
+
+/// <summary>A new name and the names of its folder, with twins, reserved names and names around the length limit.</summary>
+public sealed record FolderNames(string Name, string[] Names);
 
 /// <summary>A lease prefix: from a small pool, so prefixes nest, repeat and overlap often.</summary>
 public sealed record LeasePrefix(string Value)
@@ -46,6 +62,43 @@ public sealed class Generators
 		select leading + string.Concat(names.Select((name, index) => index == 0 ? name : separators[index] + name)) + trailing;
 
 	public static Arbitrary<RawPath> RawPath() => Arb.From(PathText().Select(text => new RawPath(text)));
+
+	public static Arbitrary<RecordedPath> RecordedPath() =>
+		Arb.From(
+			from count in Gen.Choose(0, 4)
+			from names in Gen.ArrayOf(Gen.Elements(".git", ".bassia", ".bassia-workspace", "bin", "src", "a", "b", "x.log", "config", ".gitignore"), count)
+			select new RecordedPath(string.Join('/', names)));
+
+	public static Arbitrary<FolderNames> FolderNames()
+	{
+		var name = Gen.Elements("web", "WEB", "Web", "api", ".git", ".GIT", ".git.", ".Git ", "GIT~1", "git~2", ".gitignore", "\u00e9t\u00e9", "\u00c9T\u00c9", new string('a', 255), new string('a', 256), new string('\u00e9', 128), new string('\u00e9', 127));
+		return Arb.From(
+			from one in name
+			from others in Gen.ArrayOf(name)
+			select new FolderNames(one, others));
+	}
+
+	private static readonly string[] MarkerLines =
+	[
+		"<<<<<<< mainline", "||||||| base", ">>>>>>> workspace", "=======", "<<<<<<<", "<<<<<<<x", "<<<<<<<< eight", "<<<<<< six", " <<<<<<< indented",
+		"a <<<<<<< inside", "|||||||\tbase", ">>>>>>> ", "", "code();", "Heading"
+	];
+
+	/// <summary>Lines from the pool joined with either line ending, with or without one at the end.</summary>
+	public static Arbitrary<MarkedText> MarkedText() => Arb.From(Marked());
+
+	/// <summary>A side of a conflict, some without a text.</summary>
+	public static Arbitrary<ConflictSide> ConflictSide() =>
+		Arb.From(
+			from label in Gen.Elements("mainline", "workspace 'fix'", "x")
+			from text in Gen.Frequency((1, Gen.Constant<string?>(null)), (4, Marked().Select(marked => (string?)marked.Value)))
+			select new ConflictSide(label, text));
+
+	private static Gen<MarkedText> Marked() =>
+		from lines in Gen.ListOf(Gen.Elements(MarkerLines))
+		from ending in Gen.Elements("\n", "\r\n")
+		from last in Gen.Elements("", ending)
+		select new MarkedText(string.Join(ending, lines) + last);
 
 	public static Arbitrary<LeasePrefix> LeasePrefix() => Arb.From(Gen.Elements(PrefixPool).Select(text => new LeasePrefix(text)));
 

@@ -35,6 +35,12 @@ public sealed record StudioOptions
 	/// <summary>How the local run host starts bassia (a command line, e.g. "bassia" or "dotnet /opt/bassia/Bassia.dll").</summary>
 	public string Bassia { get; init; } = "bassia";
 
+	/// <summary>
+	/// The agent that runs started here use (each run's <c>agent.command</c>; the prompt is appended as one argument).
+	/// Default: the job's own setting, Claude Code unless it has another.
+	/// </summary>
+	public string? Agent { get; init; }
+
 	/// <summary>Where the local run host keeps each job's folder.</summary>
 	public string Runs { get; init; } = Path.Combine(Path.GetTempPath(), "bassia-studio-runs");
 
@@ -152,6 +158,7 @@ public sealed record StudioOptions
 				: defaults.Role,
 			RunHost = Get("run-host") ?? defaults.RunHost,
 			Bassia = Get("bassia") ?? defaults.Bassia,
+			Agent = Get("agent"),
 			Runs = Get("runs") ?? defaults.Runs,
 			PublicUrl = Get("public-url"),
 			JobServer = Get("job-server"),

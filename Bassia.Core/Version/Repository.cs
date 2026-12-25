@@ -10,6 +10,16 @@ public sealed record MainState(ObjectId Head, Operation Operation, ObjectId Comm
 	public long Seq => Operation.Seq;
 
 	public ObjectId Tree => Commit.Tree;
+
+	/// <summary>
+	/// What the landing is called where there is one line for it: its intent, or, when it was landed without one, what
+	/// was done and from which workspace ("land fix-login").
+	/// </summary>
+	public string Title => !string.IsNullOrWhiteSpace(Commit.Intent) ? Commit.Intent
+		: Operation.Description.EndsWith(": " + NoIntent, StringComparison.Ordinal) ? Operation.Description[..^(NoIntent.Length + 2)] : Operation.Description;
+
+	/// <summary>Stands for a missing intent in an operation's description.</summary>
+	internal const string NoIntent = "(no intent)";
 }
 
 /// <summary>A workspace as of its head operation.</summary>

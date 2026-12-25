@@ -6,7 +6,7 @@ using Bassia.Core.Version;
 using Bassia.Stores;
 
 /// <summary>One landing on mainline, as the log lists it.</summary>
-public sealed record LogEntry(long Seq, ObjectId CommitId, Commit Commit, Operation Operation);
+public sealed record LogEntry(long Seq, ObjectId CommitId, Commit Commit, Operation Operation, string Title, string? WorkspaceName = null);
 
 /// <summary>One version of a path in mainline's history: the landing that set it, and its content (null: deleted).</summary>
 public sealed record PathHistoryEntry(long Seq, Leaf? Leaf, LogEntry Landing);
@@ -176,7 +176,8 @@ public sealed class MonorepoClient(StudioOptions options) : IDisposable
 			state = await repository.MainAtAsync(state.Operation.Parents[0], ct);
 		}
 
-		return entries;
+		var names = (await repository.Workspaces.ListAsync(false, ct: ct)).ToDictionary(summary => summary.Id, summary => summary.Name);
+		return entries.Select(entry => entry with { WorkspaceName = entry.Operation.Workspace is { } id ? names.GetValueOrDefault(id) : null }).ToList();
 	}
 
 	/// <summary>One landing, and what it changed against the landing before it.</summary>
@@ -185,7 +186,8 @@ public sealed class MonorepoClient(StudioOptions options) : IDisposable
 		var repository = await OpenAsync(ct);
 		var state = await repository.MainAtSeqAsync(seq, ct);
 		var parent = state.Operation.Parents.Count > 0 ? await repository.MainAtAsync(state.Operation.Parents[0], ct) : null;
-		return (Entry(state), new DiffSet(parent?.Tree, state.Tree, await repository.Diffs.DiffAsync(parent?.Tree, state.Tree, ct: ct)));
+		var name = state.Operation.Workspace is { } workspace ? (await repository.FindWorkspaceAsync(workspace, ct))?.Name : null;
+		return (Entry(state) with { WorkspaceName = name }, new DiffSet(parent?.Tree, state.Tree, await repository.Diffs.DiffAsync(parent?.Tree, state.Tree, ct: ct)));
 	}
 
 	/// <summary>The landings that changed a file, newest first, as of a seq (from mainline's path index).</summary>
@@ -225,7 +227,7 @@ public sealed class MonorepoClient(StudioOptions options) : IDisposable
 		return Core.Text.LineDiff.IsText(bytes) ? System.Text.Encoding.UTF8.GetString(bytes) : null;
 	}
 
-	private static LogEntry Entry(MainState state) => new(state.Seq, state.CommitId, state.Commit, state.Operation);
+	private static LogEntry Entry(MainState state) => new(state.Seq, state.CommitId, state.Commit, state.Operation, state.Title);
 
 	public void Dispose()
 	{

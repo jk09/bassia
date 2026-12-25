@@ -33,9 +33,9 @@
 #>
 [CmdletBinding()]
 param(
-	# check | available | install | list | use | uninstall
-	[Parameter(Mandatory, Position = 0)]
-	[ValidateSet('check', 'available', 'install', 'list', 'use', 'uninstall')]
+	# check | available | install | list | use | uninstall; without one, how to use the script
+	[Parameter(Position = 0)]
+	[ArgumentCompleter({ 'check', 'available', 'install', 'list', 'use', 'uninstall' })]
 	[string] $Command,
 
 	# install/check: a release tag (v1.2.0 or 1.2.0), 'latest' (the default), or any branch/commit. use/uninstall: an
@@ -402,7 +402,7 @@ function Write-PackageRequirement($Check) {
 	if ($Check.HostRid -ne $pkg.Rid) { Write-Step "missing: this machine is $($Check.HostRid); use the bassia-*-$($Check.HostRid) package instead" }
 	if ($Check.Satisfied) { Write-Step 'ok:      the package runs here' }
 	if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
-		Write-Step "note:    'claude' (Claude Code) is not on PATH; it is the default agent and merge resolver (agent.command, merge.resolver)"
+		Write-Step "note:    'claude' (Claude Code) is not on PATH; it is the default agent (agent.command)"
 	}
 }
 
@@ -595,11 +595,36 @@ function Invoke-Available {
 	}
 }
 
+# Says when the release picked by default is older than this checkout, whose README and docs then describe more than it has.
+function Write-Lag($Target) {
+	if ($Version -and $Version -ne 'latest') { return }
+	$behind = Invoke-Git @('rev-list', '--count', "$($Target.Commit)..HEAD") -AllowFailure
+	if ($behind.ExitCode -eq 0 -and [int] $behind.Output[0] -gt 0) {
+		Write-Step "note:    $($Target.Id) is $($behind.Output[0]) commits behind this checkout; its README and docs may describe commands $($Target.Id) lacks. 'bassia-versions.ps1 install HEAD' installs the checkout's version"
+	}
+}
+
+function Show-Usage {
+	@(
+		'Usage: bassia-versions.ps1 <command> [<version>] [switches]'
+		''
+		'  check [<version>]        whether this machine can build a version'
+		'  available                the release tags'
+		'  install [<version>]      build and install: the latest release, a tag (v1.2.0), or a branch or commit (HEAD: this checkout)'
+		'  list                     the installed versions; * marks the default'
+		'  use <version>            make an installed version the default'
+		'  uninstall <version>      remove one; -All removes every version and the PATH entry'
+		''
+		"Every switch: Get-Help $($PSCommandPath) -Full"
+	) | ForEach-Object { Write-Host $_ }
+}
+
 function Invoke-Install {
 	if ($Package) { Install-Package; return }
 	$script:SourceRepo = Get-SourceRepo
 	Update-Tags
 	$target = Resolve-Target $Version
+	Write-Lag $target
 	$check = Test-Requirement $target
 	Write-Requirement $check
 	if (-not $check.Satisfied) { throw "Cannot build $($target.Id): no .NET SDK >= $($check.Required.Minimum). $($check.Hint)" }
@@ -617,6 +642,11 @@ function Invoke-Install {
 		try {
 			Write-Step "checking out $($target.Requested) ($($target.ShortCommit)) into a temporary worktree"
 			$null = Invoke-Git @('worktree', 'add', '--detach', '--quiet', $worktree, $target.Commit)
+			if (Test-Path -LiteralPath (Join-Path $worktree '.gitmodules')) {
+				# A worktree starts without its submodules, and the build needs them (external/ContractExpressions).
+				Write-Step 'fetching its submodules'
+				$null = Invoke-Native -FilePath 'git' -Arguments @('-C', $worktree, 'submodule', '--quiet', 'update', '--init')
+			}
 
 			$publish = @(
 				'publish', (Join-Path $worktree 'Bassia/Bassia.csproj'),
@@ -818,12 +848,24 @@ function Invoke-Uninstall {
 	Write-Step "removed $id"
 }
 
-$script:InstallRoot = Get-InstallRoot
-switch ($Command) {
-	'check' { Invoke-Check }
-	'available' { Invoke-Available }
-	'install' { Invoke-Install }
-	'list' { Invoke-List }
-	'use' { Invoke-Use }
-	'uninstall' { Invoke-Uninstall }
+try {
+	$script:InstallRoot = Get-InstallRoot
+	switch ($Command) {
+		'' { Show-Usage; exit 2 }
+		'help' { Show-Usage }
+		'check' { Invoke-Check }
+		'available' { Invoke-Available }
+		'install' { Invoke-Install }
+		'list' { Invoke-List }
+		'use' { Invoke-Use }
+		'uninstall' { Invoke-Uninstall }
+		default { [Console]::Error.WriteLine("bassia-versions: unknown command '$Command'."); Show-Usage; exit 2 }
+	}
 }
+catch {
+	# A failure says what went wrong, not where in this script (-Verbose adds that).
+	[Console]::Error.WriteLine("bassia-versions: $($_.Exception.Message)")
+	Write-Verbose $_.ScriptStackTrace
+	exit 1
+}
+exit 0

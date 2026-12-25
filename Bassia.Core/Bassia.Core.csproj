@@ -27,6 +27,11 @@
     <ProjectReference Include="..\external\ContractExpressions\ContractCheck.Analyzers\ContractCheck.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
+  <!-- Without the submodule the build would fail with dozens of errors about ContractCheck; say the one thing to do. -->
+  <Target Name="CheckSubmodules" BeforeTargets="ResolveProjectReferences;CoreCompile" Condition="!Exists('..\external\ContractExpressions\ContractCheck\ContractCheck.csproj')">
+    <Error Code="BASSIA0001" Text="The git submodule external/ContractExpressions is missing. Run 'git submodule update --init' in the root of the repository, then build again." />
+  </Target>
+
   <ItemGroup>
     <InternalsVisibleTo Include="Bassia.Core.PropertyTests" />
   </ItemGroup>

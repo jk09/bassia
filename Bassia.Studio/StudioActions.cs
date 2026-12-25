@@ -102,6 +102,19 @@ public sealed class StudioActions(MonorepoClient client, StudioUser user)
 		return await service.DescribeAsync(state.Id, intent, user.Name, ct);
 	}
 
+	/// <summary>Refuses new files that a workspace's folder would never record: its marker, and what the ignore rules name (.git/, bin/, ...).</summary>
+	private static async Task RefuseIgnoredAsync(Repository repo, ObjectId tree, IReadOnlyList<PathChange> changes, CancellationToken ct)
+	{
+		var recorded = RecordedPaths.Of(await RepoPolicy.LoadAsync(repo.Trees, tree, ct));
+		foreach (var path in changes.Where(change => change.Leaf is not null).Select(change => PathNames.Normalize(change.Path)))
+		{
+			if (!recorded.IsRecorded(path) && await repo.Trees.GetAsync(tree, path, ct) is null)
+			{
+				throw new VersionException($"'{path}' cannot be a file of a workspace: Bassia never records it ('Ignore rules' in the reference; '.bassia.toml' adds more under [ignore]).");
+			}
+		}
+	}
+
 	/// <summary>
 	/// Applies path changes to the working commit as one snapshot. <paramref name="expected"/> holds, per path, the
 	/// content the user saw (null: the path did not exist); if any path has changed since, nothing is written.
@@ -135,6 +148,7 @@ public sealed class StudioActions(MonorepoClient client, StudioUser user)
 		return await repo.UpdateWorkspaceAsync(state.Id, async current =>
 		{
 			var working = await repo.Objects.ReadCommitAsync(current.Record.Working, ct);
+			await RefuseIgnoredAsync(repo, working.Tree, changes, ct);
 			foreach (var (path, seen) in expected ?? new Dictionary<string, ObjectId?>())
 			{
 				var now = (await repo.Trees.GetAsync(working.Tree, path, ct))?.Id;
@@ -147,6 +161,11 @@ public sealed class StudioActions(MonorepoClient client, StudioUser user)
 			}
 
 			var tree = await repo.Trees.EditAsync(working.Tree, changes, ct);
+			if (await TreeNames.ProblemsAsync(repo.Objects, tree, working.Tree, ct) is { Count: > 0 } names)
+			{
+				throw new VersionException($"{TreeNames.Describe(names)}. Choose another name.");
+			}
+
 			return tree == working.Tree ? null : (current.Record with { Working = await repo.AmendAsync(working, tree, ct) }, description);
 		}, user.Name, null, ct);
 	}
@@ -175,13 +194,23 @@ public sealed class StudioActions(MonorepoClient client, StudioUser user)
 	{
 		var (repo, _) = await OpenAsync(ct);
 		from = PathNames.Normalize(from);
-		to = PathNames.Normalize(to);
+		to = PathNames.Normalize(to.Trim());
 		var state = await repo.ResolveWorkspaceAsync(workspace, ct);
 		var tree = (await repo.Objects.ReadCommitAsync(state.Record.Working, ct)).Tree;
 		var leaf = await repo.Trees.GetAsync(tree, from, ct) ?? throw new VersionException($"'{from}' does not exist in workspace '{state.Name}'.");
 		if (from == to || PathNames.IsUnder(to, from))
 		{
 			throw new VersionException($"'{from}' cannot move to '{to}'.");
+		}
+
+		if (to.Length == 0)
+		{
+			throw new VersionException("Give the new path.");
+		}
+
+		if (await repo.Trees.GetAsync(tree, to, ct) is not null)
+		{
+			throw new VersionException($"'{to}' exists already in workspace '{state.Name}'; choose another path.");
 		}
 
 		return await EditAsync(workspace, [new PathChange(from, null), new PathChange(to, leaf)],
@@ -297,12 +326,20 @@ public sealed class StudioActions(MonorepoClient client, StudioUser user)
 	{
 		async Task<string?> Text(Leaf? side) => side is { IsFile: true } ? Encoding.UTF8.GetString(await client.Repo.Objects.ReadContentAsync(side, ct)) : null;
 		await client.OpenAsync(ct);
-		return TextMerge.Materialize(await Text(conflict.Base), [("workspace", await Text(conflict.Workspace)), ("mainline", await Text(conflict.Mainline))]);
+		return ConflictMarkers.Materialize(await Text(conflict.Base), [new("workspace", await Text(conflict.Workspace)), new("mainline", await Text(conflict.Mainline))]);
 	}
 
-	/// <summary>Resolves a stored conflict: one side as it is, or merged text the user wrote.</summary>
-	public async Task<WorkspaceState> ResolveAsync(string workspace, string path, ConflictChoice choice, string? merged = null, CancellationToken ct = default)
+	/// <summary>
+	/// Resolves a stored conflict: one side as it is, or merged text the user wrote. Merged text that still holds conflict
+	/// markers is refused, unless <paramref name="allowMarkers"/> says they belong there.
+	/// </summary>
+	public async Task<WorkspaceState> ResolveAsync(string workspace, string path, ConflictChoice choice, string? merged = null, bool allowMarkers = false, CancellationToken ct = default)
 	{
+		if (choice == ConflictChoice.Merged && !allowMarkers && ConflictMarkers.HasMarkers(merged ?? ""))
+		{
+			throw new VersionException($"'{path}' still holds conflict markers (<<<<<<<, |||||||, >>>>>>>): edit the text to what it should be and remove those lines.");
+		}
+
 		var (repo, _) = await OpenAsync(ct);
 		path = PathNames.Normalize(path);
 		var conflict = (await ConflictsAsync(workspace, ct)).FirstOrDefault(item => item.Path == path)
@@ -321,11 +358,21 @@ public sealed class StudioActions(MonorepoClient client, StudioUser user)
 
 	// ----- leases -----
 
-	/// <summary>Leases a path prefix for a workspace (like a Perforce lock): exclusive, or intent to announce work.</summary>
+	/// <summary>
+	/// Leases a path prefix for a workspace (like a Perforce lock): exclusive, or intent to announce work. The same lease
+	/// asked for again is renewed: it keeps its fencing token instead of a second one piling up.
+	/// </summary>
 	public async Task<LeaseResult> AcquireLeaseAsync(string prefix, LeaseMode mode, string workspace, TimeSpan ttl, CancellationToken ct = default)
 	{
 		var (repo, _) = await OpenAsync(ct);
 		var state = await OwnedAsync(repo, workspace, ct);
+		var canonical = PathNames.Prefix(prefix);
+		if ((await repo.Leases.ListAsync(null, ct)).FirstOrDefault(lease => lease.Owner == state.Id && lease.Mode == mode && lease.Prefix == canonical) is { } held
+			&& await repo.Leases.RenewAsync(held.Id, held.Token, ttl, ct) is { } renewed)
+		{
+			return new LeaseResult(renewed, []);
+		}
+
 		return await repo.Leases.AcquireAsync(new LeaseRequest(PathNames.Normalize(prefix), mode, state.Id, ttl), ct);
 	}
 

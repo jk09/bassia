@@ -98,7 +98,7 @@ internal sealed class Monorepo : IDisposable
 		var cloneSetting = Config.Get("workspace.clone");
 		Workspaces = new WorkspaceClient(Repo, Landing, Path.Combine(BassiaDir, "workspaces"), User,
 			(folder, _, lazy) => new CheckoutProvider(folder, Repo) { Materializer = lazy ? null : Clones.For(folder, cloneSetting), Lazy = lazy }, monorepoRoot: Root,
-			lazyFolders: Lazy.LazyFolders.Platform(this));
+			lazyFolders: Lazy.LazyFolders.Platform(this)) { Warn = Cli.ResultWarnings.Add };
 	}
 
 	public string Root { get; }
@@ -184,6 +184,18 @@ internal sealed class Monorepo : IDisposable
 			?? throw new MonorepoException($"'{Environment.CurrentDirectory}' is not inside a Bassia monorepo. Run 'bassia init' or 'bassia clone' first."));
 
 	/// <summary>
+	/// The settings of the monorepo folder the current directory is in, read without opening it: they can be shown and
+	/// repaired when its PostgreSQL or server cannot be reached.
+	/// </summary>
+	public static (string File, MonorepoConfig Config) CurrentConfig()
+	{
+		var root = FindRoot(Environment.CurrentDirectory)
+			?? throw new MonorepoException($"'{Environment.CurrentDirectory}' is not inside a Bassia monorepo. Run 'bassia init' or 'bassia clone' first.");
+		var file = Path.Combine(root, DirName, MonorepoConfig.FileName);
+		return (file, new MonorepoConfig(file));
+	}
+
+	/// <summary>
 	/// Creates a local monorepo: a local-disk blob store standing in for the cloud, and a schema of the local PostgreSQL
 	/// (<paramref name="postgres"/>, else BASSIA_POSTGRES) for heads, path index, leases and trees.
 	/// </summary>
@@ -191,7 +203,13 @@ internal sealed class Monorepo : IDisposable
 	{
 		var root = Path.GetFullPath(path);
 		LocalPostgres.Require(postgres);
-		Prepare(root);
+		CheckFolder(root);
+		LocalPostgres.Probe(postgres);
+		return await MakeAsync(root, () => FillAsync(root, chunks, postgres, ct));
+	}
+
+	private static async Task<Monorepo> FillAsync(string root, ChunkParameters? chunks, string? postgres, CancellationToken ct)
+	{
 		if (postgres is not null)
 		{
 			new MonorepoConfig(Path.Combine(root, DirName, MonorepoConfig.FileName)).Set("postgres.connection", postgres);
@@ -209,7 +227,16 @@ internal sealed class Monorepo : IDisposable
 		};
 		WriteSettings(root, settings);
 		var monorepo = Open(root);
-		await monorepo.Repo.InitializeAsync(monorepo.User, ct);
+		try
+		{
+			await monorepo.Repo.InitializeAsync(monorepo.User, ct);
+		}
+		catch
+		{
+			monorepo.Dispose();
+			throw;
+		}
+
 		return monorepo;
 	}
 
@@ -217,22 +244,51 @@ internal sealed class Monorepo : IDisposable
 	public static async Task<Monorepo> CloneAsync(string url, string path, string? token, string? postgres = null, CancellationToken ct = default)
 	{
 		var root = Path.GetFullPath(path);
+		CheckFolder(root);
+		var given = token ?? (Environment.GetEnvironmentVariable("BASSIA_SERVER_TOKEN") is { Length: > 0 } fromEnvironment ? fromEnvironment : null);
+		Api.Info info;
 		Api.WhoAmIReply? who;
-		using (var probe = new ServerConnection(url, token ?? Environment.GetEnvironmentVariable("BASSIA_SERVER_TOKEN")))
+		using (var probe = new ServerConnection(url, given))
 		{
-			var info = await probe.GetAsync<Api.Info>("info", ct);
+			info = await InfoAsync(probe, given, ct);
 			who = await WhoAmIAsync(probe, ct);
-			Prepare(root);
-			WriteSettings(root, new TomlTable
-			{
-				["kind"] = "remote",
-				["url"] = url.TrimEnd('/'),
-				["postgres_schema"] = LocalPostgres.NewSchema(),
-				["chunk_min"] = (long)info.ChunkMin,
-				["chunk_average"] = (long)info.ChunkAverage,
-				["chunk_max"] = (long)info.ChunkMax
-			});
 		}
+
+		LocalPostgres.Probe(postgres);
+		return await MakeAsync(root, () => Task.FromResult(FillClone(root, url, info, who, token, postgres)));
+	}
+
+	/// <summary>What the server at a clone's URL says about itself, or why it cannot be cloned from there.</summary>
+	private static async Task<Api.Info> InfoAsync(ServerConnection server, string? token, CancellationToken ct)
+	{
+		try
+		{
+			return await server.GetAsync<Api.Info>("info", ct);
+		}
+		catch (VersionException ex) when (ServerConnection.StatusOf(ex) == System.Net.HttpStatusCode.Unauthorized)
+		{
+			throw new MonorepoException(token is null
+				? $"The server at {server.BaseUrl} needs a token: pass -token <token> (or set BASSIA_SERVER_TOKEN). An admin of the server issues one with 'bassia token issue'."
+				: $"The server at {server.BaseUrl} refused this token: it is wrong, expired or revoked. Pass another with -token <token> (or in BASSIA_SERVER_TOKEN).");
+		}
+		catch (Exception ex) when (ex is System.Text.Json.JsonException or NotSupportedException
+			|| ServerConnection.StatusOf(ex) is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.MethodNotAllowed)
+		{
+			throw new MonorepoException($"{server.BaseUrl} answers, but it is not a bassia-server. Give the server's own address, not Bassia Studio's or another web site's.");
+		}
+	}
+
+	private static Monorepo FillClone(string root, string url, Api.Info info, Api.WhoAmIReply? who, string? token, string? postgres)
+	{
+		WriteSettings(root, new TomlTable
+		{
+			["kind"] = "remote",
+			["url"] = url.TrimEnd('/'),
+			["postgres_schema"] = LocalPostgres.NewSchema(),
+			["chunk_min"] = (long)info.ChunkMin,
+			["chunk_average"] = (long)info.ChunkAverage,
+			["chunk_max"] = (long)info.ChunkMax
+		});
 
 		var config = new MonorepoConfig(Path.Combine(root, DirName, MonorepoConfig.FileName));
 		config.Set("server.url", url.TrimEnd('/'));
@@ -268,7 +324,24 @@ internal sealed class Monorepo : IDisposable
 		}
 	}
 
-	private static void Prepare(string root)
+	/// <summary>Makes a monorepo folder with <paramref name="fill"/>; when that fails, removes what it made, so the same command can be tried again.</summary>
+	private static async Task<Monorepo> MakeAsync(string root, Func<Task<Monorepo>> fill)
+	{
+		var existed = Directory.Exists(root);
+		Directory.CreateDirectory(Path.Combine(root, DirName));
+		try
+		{
+			return await fill();
+		}
+		catch
+		{
+			// The folder was new or empty (CheckFolder), so everything in it is what this call made.
+			Directory.Delete(existed ? Path.Combine(root, DirName) : root, true);
+			throw;
+		}
+	}
+
+	private static void CheckFolder(string root)
 	{
 		if (FindRoot(root) is { } existing)
 		{
@@ -279,8 +352,6 @@ internal sealed class Monorepo : IDisposable
 		{
 			throw new MonorepoException($"'{root}' is not empty; choose a new or empty folder.");
 		}
-
-		Directory.CreateDirectory(Path.Combine(root, DirName));
 	}
 
 	private static void WriteSettings(string root, TomlTable settings) =>
@@ -298,7 +369,22 @@ internal sealed class Monorepo : IDisposable
 			return null;
 		}
 
-		return await Repo.FindWorkspaceAsync(found.Marker.Workspace, ct);
+		var state = await Repo.FindWorkspaceAsync(found.Marker.Workspace, ct);
+		if (state is { IsOpen: true, Record: { Path: { } path } record } && record.Host == WorkspaceClient.Host
+			&& !WorkspaceClient.SameFolder(found.Directory, path) && !WorkspaceClient.SameFolder(found.Directory, Workspaces.BackingDirectory(state.Id)))
+		{
+			if (!Directory.Exists(path))
+			{
+				throw new MonorepoException($"Workspace '{state.Name}' is recorded at '{path}', which does not exist any more; this folder was moved. Move it back, " +
+					$"or check the workspace out again: 'bassia workspace checkout {state.Name} -path <new folder>', and copy over what is not recorded yet.");
+			}
+
+			// A folder the workspace has left: acting on the other one from here would surprise, and could drop its edits.
+			throw new MonorepoException($"'{found.Directory}' was the folder of workspace '{state.Name}', which is now '{path}'. Edits here are not recorded: copy what you need and delete this folder. " +
+				$"To work on '{state.Name}', run the command there, or name the workspace.");
+		}
+
+		return state;
 	}
 
 	/// <summary>A workspace by reference, or the one the current directory is in.</summary>

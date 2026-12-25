@@ -11,8 +11,9 @@ using Bassia.Core.Version;
 /// <summary>What the workspace last saw at a path: the tree's leaf, the file's size and modification time on disk, and
 /// the id the disk bytes hash to (equal to the leaf's id, except for a conflict materialized with markers). A
 /// <see cref="Placeholder"/> was written lazily: the file has the leaf's size and mode but no content until a virtual
-/// file system hydrates it on first use (<see cref="Placeholders"/>), keeping its size and modification time.</summary>
-public sealed record TreeStateEntry(Leaf Leaf, long Size, long Mtime, ObjectId DiskId, bool Placeholder = false);
+/// file system hydrates it on first use (<see cref="Placeholders"/>), keeping its size and modification time. An
+/// <see cref="Unresolved"/> file was a conflict and has been edited, but marker lines are left in it.</summary>
+public sealed record TreeStateEntry(Leaf Leaf, long Size, long Mtime, ObjectId DiskId, bool Placeholder = false, bool Unresolved = false);
 
 /// <summary>
 /// A workspace's tree state: for each tracked path the leaf last seen plus local size and modification time, and the
@@ -52,7 +53,7 @@ public sealed class TreeState
 			Context = ContextSpec.Of(data.Context),
 			Backing = data.Backing,
 			Entries = data.Entries.ToDictionary(entry => entry.Path, entry => new TreeStateEntry(
-				new Leaf(entry.Kind, entry.Id, entry.LeafSize, entry.Executable), entry.Size, entry.Mtime, entry.DiskId, entry.Placeholder == true), StringComparer.Ordinal)
+				new Leaf(entry.Kind, entry.Id, entry.LeafSize, entry.Executable), entry.Size, entry.Mtime, entry.DiskId, entry.Placeholder == true, entry.Unresolved == true), StringComparer.Ordinal)
 		};
 	}
 
@@ -60,7 +61,7 @@ public sealed class TreeState
 	{
 		Directory.CreateDirectory(Path.GetDirectoryName(file)!);
 		var data = new Stored(Tree, Context.IsAll ? null : Context.Patterns.ToList(), Entries.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => new StoredEntry(pair.Key, pair.Value.Leaf.Kind,
-			pair.Value.Leaf.Id, pair.Value.Leaf.Size, pair.Value.Leaf.Executable, pair.Value.Size, pair.Value.Mtime, pair.Value.DiskId, pair.Value.Placeholder ? true : null)).ToList(), Backing);
+			pair.Value.Leaf.Id, pair.Value.Leaf.Size, pair.Value.Leaf.Executable, pair.Value.Size, pair.Value.Mtime, pair.Value.DiskId, pair.Value.Placeholder ? true : null, pair.Value.Unresolved ? true : null)).ToList(), Backing);
 		var temp = file + ".tmp";
 		File.WriteAllText(temp, JsonSerializer.Serialize(data, Json));
 		File.Move(temp, file, true);
@@ -69,7 +70,7 @@ public sealed class TreeState
 	private sealed record Stored(ObjectId Tree, List<string>? Context, List<StoredEntry> Entries, string? Backing = null);
 
 	private sealed record StoredEntry(string Path, EntryKind Kind, ObjectId Id, long LeafSize, bool Executable, long Size, long Mtime, ObjectId DiskId,
-		bool? Placeholder = null);
+		bool? Placeholder = null, bool? Unresolved = null);
 
 	private sealed class IdConverter : JsonConverter<ObjectId>
 	{
@@ -91,7 +92,11 @@ public interface IFileMaterializer
 }
 
 /// <summary>What a scan of the working directory found: the path changes to snapshot and the paths it hashed.</summary>
-public sealed record ScanResult(IReadOnlyList<PathChange> Changes, int Hashed, int Unchanged);
+public sealed record ScanResult(IReadOnlyList<PathChange> Changes, int Hashed, int Unchanged)
+{
+	/// <summary>Files whose names a repository path cannot hold (a backslash): they are never recorded.</summary>
+	public IReadOnlyList<string> Skipped { get; init; } = [];
+}
 
 /// <summary>
 /// The provider behind a workspace directory: enumerate and materialize trees, read files, report dirty paths. A ProjFS
@@ -375,13 +380,13 @@ public sealed class CheckoutProvider(string root, Repository repo) : IWorkspaceP
 		var conflict = await repo.Objects.ReadAsync<ConflictObject>(leaf.Id, ct);
 		async Task<string?> Text(Leaf? side) => side is { IsFile: true } ? Encoding.UTF8.GetString(await repo.Objects.ReadContentAsync(side, ct)) : null;
 		var labels = new[] { "workspace", "mainline" };
-		var sides = new List<(string, string?)>();
+		var sides = new List<ConflictSide>();
 		for (var index = 0; index < conflict.Sides.Count; index++)
 		{
-			sides.Add((index < labels.Length ? labels[index] : $"side {index + 1}", await Text(conflict.Sides[index])));
+			sides.Add(new ConflictSide(index < labels.Length ? labels[index] : $"side {index + 1}", await Text(conflict.Sides[index])));
 		}
 
-		return Encoding.UTF8.GetBytes(TextMerge.Materialize(await Text(conflict.Bases.FirstOrDefault()), sides));
+		return Encoding.UTF8.GetBytes(ConflictMarkers.Materialize(await Text(conflict.Bases.FirstOrDefault()), sides));
 	}
 
 	private void Delete(string path)
@@ -415,6 +420,9 @@ public sealed class CheckoutProvider(string root, Repository repo) : IWorkspaceP
 		}
 	}
 
+	private static string Revert(IReadOnlyList<string> paths) =>
+		"'bassia workspace revert " + (paths.Count <= 5 ? $"-path {string.Join(',', paths)}'" : "-all'") + " puts the recorded files back";
+
 	public async Task<ScanResult> ScanAsync(TreeState state, RepoPolicy policy, bool store = true, CancellationToken ct = default, ContextSpec? context = null)
 	{
 		context ??= state.Context;
@@ -426,6 +434,7 @@ public sealed class CheckoutProvider(string root, Repository repo) : IWorkspaceP
 		var unchanged = 0;
 		var trackedDirs = new HashSet<string>(state.Entries.Keys.SelectMany(DirectoriesOf), StringComparer.Ordinal);
 		var collisions = new List<string>();
+		var skipped = new List<string>();
 		await ScanDirectoryAsync("");
 
 		async Task ScanDirectoryAsync(string dir)
@@ -436,7 +445,7 @@ public sealed class CheckoutProvider(string root, Repository repo) : IWorkspaceP
 				return;
 			}
 
-			var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+			var names = new Dictionary<string, (string Name, bool Tracked)>(StringComparer.OrdinalIgnoreCase);
 			foreach (var entry in new DirectoryInfo(full).EnumerateFileSystemInfos().OrderBy(info => info.Name, StringComparer.Ordinal))
 			{
 				ct.ThrowIfCancellationRequested();
@@ -455,18 +464,33 @@ public sealed class CheckoutProvider(string root, Repository repo) : IWorkspaceP
 
 				if (!PathNames.IsValidName(entry.Name))
 				{
+					skipped.Add(path);
 					continue;
 				}
 
-				if (names.TryGetValue(entry.Name, out var other))
-				{
-					collisions.Add($"{PathNames.Join(dir, other)} and {path}");
-				}
-
-				names[entry.Name] = entry.Name;
+				var isEmpty = false;
 				if (isDirectory)
 				{
+					var before = seen.Count;
 					await ScanDirectoryAsync(path);
+					isEmpty = seen.Count == before;
+				}
+
+				if (isEmpty)
+				{
+					// A folder without files is not recorded (it may stand for one outside the context), so it clashes with nothing.
+					continue;
+				}
+
+				// Twins the workspace was given are not its doing, and stopping here would keep it from removing one.
+				if (names.TryGetValue(entry.Name, out var other) && !(tracked && other.Tracked))
+				{
+					collisions.Add($"{PathNames.Join(dir, other.Name)} and {path}");
+				}
+
+				names[entry.Name] = (entry.Name, tracked);
+				if (isDirectory)
+				{
 					continue;
 				}
 
@@ -493,6 +517,7 @@ public sealed class CheckoutProvider(string root, Repository repo) : IWorkspaceP
 				hashed++;
 				Leaf leaf;
 				ObjectId diskId;
+				var unresolved = false;
 				if (info.LinkTarget is { } target)
 				{
 					var bytes = Encoding.UTF8.GetBytes(target);
@@ -526,6 +551,8 @@ public sealed class CheckoutProvider(string root, Repository repo) : IWorkspaceP
 					}
 
 					leaf = store ? await repo.Objects.WriteContentAsync(bytes, executable, ct) : identified;
+					// A conflict is resolved by editing the file; while its markers are left, the edit is kept but it is not resolved.
+					unresolved = known is not null && (known.Unresolved || known.Leaf.Kind == EntryKind.Conflict) && ConflictMarkers.HasMarkers(bytes);
 				}
 
 				if (known is null || !Trees.SameContent(known.Leaf, leaf))
@@ -533,13 +560,13 @@ public sealed class CheckoutProvider(string root, Repository repo) : IWorkspaceP
 					changes.Add(new PathChange(path, leaf));
 				}
 
-				state.Entries[path] = new TreeStateEntry(leaf, size, mtime, diskId);
+				state.Entries[path] = new TreeStateEntry(leaf, size, mtime, diskId, Unresolved: unresolved);
 			}
 		}
 
 		if (collisions.Count > 0)
 		{
-			throw new VersionException($"Paths that differ only by case cannot be snapshotted (Windows cannot hold both): {string.Join("; ", collisions)}.");
+			throw new VersionException($"Paths that differ only by case cannot be snapshotted (Windows cannot hold both): {string.Join("; ", collisions)}. Rename or delete one of each in the folder.");
 		}
 
 		outside.AddRange(state.Entries.Keys.Where(path => !seen.Contains(path) && !context.Contains(path)));
@@ -548,7 +575,7 @@ public sealed class CheckoutProvider(string root, Repository repo) : IWorkspaceP
 		{
 			readOnly.Sort(StringComparer.Ordinal);
 			throw new ContextBoundaryException(readOnly, $"{readOnly.Count} read-only path(s) of the workspace's context-spec '{context}' were created, changed or deleted: " +
-				$"{ContextBoundaryException.List(readOnly)}. Nothing was snapshotted. Make them writable ('bassia workspace context -add <rule>' without '~') or undo those changes.");
+				$"{ContextBoundaryException.List(readOnly)}. Nothing was snapshotted. Make them writable ('bassia workspace context -add <rule>' without '~') or drop the edits: {Revert(readOnly)}.");
 		}
 
 		outside.AddRange(readOnly);
@@ -556,7 +583,7 @@ public sealed class CheckoutProvider(string root, Repository repo) : IWorkspaceP
 		{
 			outside.Sort(StringComparer.Ordinal);
 			throw new ContextBoundaryException(outside, $"{outside.Count} path(s) outside the workspace's context-spec '{context}' were created, changed or deleted: " +
-				$"{ContextBoundaryException.List(outside)}. Nothing was snapshotted. Widen the context ('bassia workspace context -add <rule>') or undo those changes.");
+				$"{ContextBoundaryException.List(outside)}. Nothing was snapshotted. Widen the context ('bassia workspace context -add <rule>') or drop the edits: {Revert(outside)}.");
 		}
 
 		foreach (var path in state.Entries.Keys.Where(path => !seen.Contains(path)).ToList())
@@ -565,7 +592,7 @@ public sealed class CheckoutProvider(string root, Repository repo) : IWorkspaceP
 			state.Entries.Remove(path);
 		}
 
-		return new ScanResult(changes, hashed, unchanged);
+		return new ScanResult(changes, hashed, unchanged) { Skipped = skipped };
 	}
 
 	private static IEnumerable<string> DirectoriesOf(string path)
