@@ -322,6 +322,9 @@ public sealed class GuidanceScenarios(ITestOutputHelper output) : ScenarioTest(o
 		await alice.LandFilesAsync("seed", "seed", new Dictionary<string, string?> { ["a.txt"] = "one\n" });
 		var target = Path.Combine(Folder, "mirror");
 		await alice.OkAsync("export", "-git", target);
-		Assert.Equal("one\n", File.ReadAllText(Path.Combine(target, "a.txt")));
+
+		// Line endings follow the user's git (core.autocrlf, on by default on Windows): git itself must see nothing changed.
+		Assert.Equal("one\n", File.ReadAllText(Path.Combine(target, "a.txt")).ReplaceLineEndings("\n"));
+		Assert.Equal("", (await new GitRepo(target).GitAsync("status", "--porcelain")).Trim());
 	}
 }
