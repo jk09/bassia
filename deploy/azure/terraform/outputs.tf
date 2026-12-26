@@ -18,7 +18,7 @@ output "resource_group" {
 }
 
 output "key_vault" {
-  description = "Holds server-token (for CLI clients), anthropic-api-key (the agent's key) and the other secrets."
+  description = "Holds server-token (the shared admin token), studio-token (Studio's own), anthropic-api-key (the agent's key) and the other secrets."
   value       = azurerm_key_vault.main.name
 }
 

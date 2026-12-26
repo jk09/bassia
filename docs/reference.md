@@ -813,6 +813,7 @@ strongest of the app roles `Reader`, `Contributor` and `Admin` they hold; signed
 `deploy/azure` is the reference deployment: bassia-server and Studio as Azure Container Apps, agentic runs as a
 Container Apps job, Blob Storage, Azure Database for PostgreSQL, Key Vault, Container Registry, managed identities and
 Studio's Entra ID app registration, in Terraform, deployed with `deploy/azure/deploy.sh` (see `deploy/azure/README.md`).
+Studio there holds a `service` token of its own, which the deployment has the server issue once it is up.
 The images are `deploy/docker/{server,studio,worker}.Dockerfile`; `deploy/docker/smoke.sh` runs all three on one machine.
 
 ### Runs from Studio

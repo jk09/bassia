@@ -42,6 +42,20 @@ resource "azurerm_key_vault_secret" "server_token" {
   depends_on   = [azurerm_role_assignment.deployer_secrets]
 }
 
+# Studio's own service token, with which it acts for its signed-in people. Only a running server can issue it:
+# deploy.sh and deploy.ps1 do (studio-token.sh, studio-token.ps1), between creating the server and creating Studio.
+resource "azurerm_key_vault_secret" "studio_token" {
+  name         = "studio-token"
+  value        = "set-me"
+  key_vault_id = azurerm_key_vault.main.id
+  depends_on   = [azurerm_role_assignment.deployer_secrets]
+
+  lifecycle {
+    # Issued and rotated outside Terraform (az tags what it stores from a file).
+    ignore_changes = [value, tags]
+  }
+}
+
 resource "azurerm_key_vault_secret" "postgres" {
   name         = "postgres-connection"
   value        = "Host=${azurerm_postgresql_flexible_server.state.fqdn};Database=${azurerm_postgresql_flexible_server_database.bassia.name};Username=${azurerm_postgresql_flexible_server.state.administrator_login};Password=${random_password.postgres.result};SSL Mode=Require"
