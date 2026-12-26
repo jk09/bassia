@@ -65,6 +65,11 @@ try() { # <name> <command that takes the server and the vault>
 
 pwsh_token() { pwsh -NoProfile -File "$here/studio-token.ps1" -Server "$1" -Vault "$2"; }
 
+for _ in $(seq 1 60); do # the server may just have been started
+  curl -sf "$server/healthz" >/dev/null && break
+  sleep 1
+done
+
 try studio-token.sh "$here/studio-token.sh"
 if command -v pwsh >/dev/null; then
   try studio-token.ps1 pwsh_token
