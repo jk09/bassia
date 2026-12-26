@@ -19,7 +19,11 @@ public sealed record RunSpec(
 	bool Land = false,
 	IReadOnlyList<string>? Leases = null,
 	IReadOnlyList<string>? Context = null,
-	string? ReplayOf = null);
+	string? ReplayOf = null)
+{
+	/// <summary>What a replay runs again, for display: the original's task and its workspace's name.</summary>
+	public (string Task, string Workspace)? Original { get; init; }
+}
 
 /// <summary>The states of a run Studio started, before and after the run records itself on its workspace.</summary>
 public static class StudioRunStatus
@@ -78,7 +82,17 @@ public sealed class StudioRun(string runId, RunSpec spec, string user, string to
 
 /// <summary>A run as the runs page lists it: one Studio started, or one recorded on a workspace (started anywhere).</summary>
 public sealed record RunView(string RunId, string Status, string? WorkspaceId, string? WorkspaceName, string Agent, string? Task, DateTimeOffset Started,
-	DateTimeOffset? Finished, StudioRun? Studio, RunRecord? Record);
+	DateTimeOffset? Finished, StudioRun? Studio, RunRecord? Record, WorkspaceState? Workspace = null)
+{
+	/// <summary>What became of the run's work: "landed at seq 5", "replaced by a replay", ...; null while its workspace is open.</summary>
+	public string? Fate => Workspace?.Record is not { } record ? null : record.Status switch
+	{
+		WorkspaceStatus.Open => null,
+		WorkspaceStatus.Landed when record.LastLand?.Seq is { } seq && record.Parent is null => $"landed at seq {seq}",
+		WorkspaceStatus.Replaced => "replaced by a replay",
+		var status => status
+	};
+}
 
 /// <summary>
 /// Starts agentic runs on a run host and follows them: each run is a <c>bassia agent job</c> that clones the server and
@@ -89,6 +103,9 @@ public sealed record RunView(string RunId, string Status, string? WorkspaceId, s
 public sealed class RunService(MonorepoClient client, StudioOptions options, IRunHost? host)
 {
 	public static readonly TimeSpan StopGrace = TimeSpan.FromSeconds(30);
+
+	/// <summary>How long after a run recorded its end Studio still waits for the job's own final report.</summary>
+	public TimeSpan ReportGrace { get; internal set; } = TimeSpan.FromSeconds(15);
 
 	private readonly ConcurrentDictionary<string, StudioRun> runs = new();
 
@@ -159,7 +176,7 @@ public sealed class RunService(MonorepoClient client, StudioOptions options, IRu
 	{
 		if (host is null)
 		{
-			throw new VersionException("Runs are not configured: start Studio with -run-host local or -run-host aca.");
+			throw new VersionException("This Studio has no run host: start Studio with -run-host local or -run-host aca.");
 		}
 
 		if (!user.CanChange)
@@ -182,13 +199,13 @@ public sealed class RunService(MonorepoClient client, StudioOptions options, IRu
 				throw new VersionException($"Workspace '{state.Name}' has no replay recipe (it was not made by a run); sync it and resolve by hand.");
 			}
 
-			spec = spec with { ReplayOf = state.Id };
+			spec = spec with { ReplayOf = state.Id, Original = ((recipe.Prompt ?? recipe.Command)!, state.Name) };
 		}
 		else
 		{
 			if (string.IsNullOrWhiteSpace(spec.Prompt) == string.IsNullOrWhiteSpace(spec.Command))
 			{
-				throw new VersionException("Give the run exactly one of a prompt and a command.");
+				throw new VersionException(string.IsNullOrWhiteSpace(spec.Prompt) ? "Say what the run is to do: write a prompt, or give a command." : "Give the run either a prompt or a command, not both.");
 			}
 
 			spec = spec with { Prompt = string.IsNullOrWhiteSpace(spec.Prompt) ? null : spec.Prompt, Command = string.IsNullOrWhiteSpace(spec.Command) ? null : spec.Command };
@@ -214,6 +231,11 @@ public sealed class RunService(MonorepoClient client, StudioOptions options, IRu
 			[JobVariables.ReportToken] = token,
 			[JobVariables.User] = user.Name
 		};
+		if (options.Agent is { } agent)
+		{
+			environment[JobVariables.Agent] = agent;
+		}
+
 		Api.TokenIssuedReply? issued;
 		try
 		{
@@ -362,14 +384,22 @@ public sealed class RunService(MonorepoClient client, StudioOptions options, IRu
 		var repo = await client.OpenAsync(ct);
 		var workspaces = await repo.ListWorkspacesAsync(true, ct);
 		var byRun = workspaces.Where(state => state.Record.Run is not null).ToDictionary(state => state.Record.Run!.RunId);
-		var names = workspaces.ToDictionary(state => state.Id, state => state.Name);
+		var states = workspaces.ToDictionary(state => state.Id);
 		var views = new List<RunView>();
 		foreach (var run in runs.Values)
 		{
 			var recorded = byRun.GetValueOrDefault(run.RunId);
+			var (status, finished) = (run.Status, run.Finished);
+			if (finished is null && recorded?.Record.Run is { } record
+				&& (record.Finished is { } ended ? DateTimeOffset.UtcNow - ended > ReportGrace : status == StudioRunStatus.Starting))
+			{
+				// The job's reports do not arrive (or not yet), but the run is recorded on its workspace: that is what happened.
+				(status, finished) = (record.Status, record.Finished);
+			}
+
 			var workspace = run.WorkspaceId ?? recorded?.Id;
-			views.Add(new RunView(run.RunId, run.Status, workspace, workspace is null ? null : names.GetValueOrDefault(workspace), run.User,
-				TaskOf(run.Spec), run.Started, run.Finished, run, recorded?.Record.Run));
+			views.Add(new RunView(run.RunId, status, workspace, workspace is null ? null : states.GetValueOrDefault(workspace)?.Name, run.User,
+				TaskOf(run.Spec), run.Started, finished, run, recorded?.Record.Run, workspace is null ? null : states.GetValueOrDefault(workspace)));
 		}
 
 		foreach (var (runId, state) in byRun)
@@ -377,14 +407,14 @@ public sealed class RunService(MonorepoClient client, StudioOptions options, IRu
 			if (!runs.ContainsKey(runId))
 			{
 				var record = state.Record.Run!;
-				views.Add(new RunView(runId, record.Status, state.Id, state.Name, record.Agent, record.Prompt ?? record.Command, record.Started, record.Finished, null, record));
+				views.Add(new RunView(runId, record.Status, state.Id, state.Name, state.Record.Owner, record.Prompt ?? record.Command, record.Started, record.Finished, null, record, state));
 			}
 		}
 
 		return views.OrderByDescending(view => view.Started).ToList();
 	}
 
-	public static string? TaskOf(RunSpec spec) => spec.ReplayOf is { } original ? $"replay of {original}" : spec.Prompt ?? spec.Command;
+	public static string? TaskOf(RunSpec spec) => spec.ReplayOf is { } original ? spec.Original is { } of ? $"{of.Task}\n(replay of {of.Workspace})" : $"replay of {original}" : spec.Prompt ?? spec.Command;
 }
 
 /// <summary>The environment of a run's job.</summary>
@@ -396,6 +426,7 @@ public static class JobVariables
 	public const string ReportUrl = "BASSIA_REPORT_URL";
 	public const string ReportToken = "BASSIA_REPORT_TOKEN";
 	public const string User = "BASSIA_USER";
+	public const string Agent = "BASSIA_AGENT_COMMAND";
 }
 
 /// <summary>A job's report (what <c>bassia</c>'s run reporter posts).</summary>

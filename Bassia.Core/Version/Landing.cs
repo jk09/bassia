@@ -101,6 +101,8 @@ public sealed class LandingService : ILanding, ILineDelivery
 {
 	private const int MaxAttempts = 100;
 
+	private const string LeasesMissing = "The landing does not hold the leases it needs: lease each prefix below for the workspace, then land with those leases.";
+
 	private readonly SemaphoreSlim gate = new(1, 1);
 
 	private readonly Repository repo;
@@ -276,7 +278,7 @@ public sealed class LandingService : ILanding, ILineDelivery
 			var problems = await CheckLeasesAsync(record, request, paths, policy, warnings, ct);
 			if (problems.Count > 0)
 			{
-				return (Fail(LandOutcome.Rejected, "The landing does not hold the leases it needs.", problems, paths.Count, attempt), null);
+				return (Fail(LandOutcome.Rejected, LeasesMissing, problems, paths.Count, attempt), null);
 			}
 		}
 
@@ -284,6 +286,11 @@ public sealed class LandingService : ILanding, ILineDelivery
 		if (plan.Tree is not { } tree)
 		{
 			return (Fail(plan.Outcome, plan.Message, plan.Conflicts, paths.Count, attempt), null);
+		}
+
+		if (await TreeNames.ProblemsAsync(repo.Objects, tree, main.Tree, ct) is { Count: > 0 } names)
+		{
+			return (Fail(LandOutcome.Rejected, NamesMessage(record, names), names, paths.Count, attempt), null);
 		}
 
 		return request.DryRun
@@ -344,6 +351,12 @@ public sealed class LandingService : ILanding, ILineDelivery
 			{
 				return (null, false);
 			}
+
+			if ((await TreeNames.ProblemsAsync(repo.Objects, tree, main.Tree, ct)).Count > 0)
+			{
+				// Fine alone, but not beside what landed meanwhile: deciding again says so.
+				return (null, false);
+			}
 		}
 
 		// The workspace must still be what was planned: not landed by another call, not snapshotted since.
@@ -366,7 +379,7 @@ public sealed class LandingService : ILanding, ILineDelivery
 		var leaseProblems = await CheckLeasesAsync(record, request, paths, prepared.Policy, warnings, ct);
 		if (leaseProblems.Count > 0)
 		{
-			return (Fail(LandOutcome.Rejected, "The landing does not hold the leases it needs.", leaseProblems), false);
+			return (Fail(LandOutcome.Rejected, LeasesMissing, leaseProblems), false);
 		}
 
 		var working = await repo.Objects.ReadCommitAsync(record.Working, ct);
@@ -397,7 +410,7 @@ public sealed class LandingService : ILanding, ILineDelivery
 		var prefixes = applied.Select(change => PathNames.Split(change.Path)[0]).Distinct(StringComparer.Ordinal).ToList();
 		Landed?.Invoke(new LandedEvent(seq, commitId, record.Id, prefixes, repo.Clock()));
 		return (new LandResult(LandOutcome.Landed,
-			$"Landed workspace '{record.Name}' at seq {seq} ({paths.Count} touched path(s){(plan.Merged.Count > 0 ? $", {plan.Merged.Count} merged" : "")}{(prepared.Reconciled ? ", pre-reconciled" : "")}).",
+			$"{(record.IsLine ? "Delivered line" : "Landed workspace")} '{record.Name}' at seq {seq} ({paths.Count} touched path(s){(plan.Merged.Count > 0 ? $", {plan.Merged.Count} merged" : "")}{(prepared.Reconciled ? ", pre-reconciled" : "")}).",
 			seq, commitId, seq, commitId, [], paths.Count, plan.Merged, warnings, attempt, prepared.Reconciled), false);
 	}
 
@@ -415,13 +428,14 @@ public sealed class LandingService : ILanding, ILineDelivery
 			var covered = presented.Any(lease => lease.Mode == LeaseMode.Exclusive && LeaseRules.Covers(lease.Prefix, path));
 			if (policy.EnforcementFor(path) == LeaseEnforcement.LeaseRequired && !covered)
 			{
-				problems.Add(new PathConflict(path, "lease", LeaseEnforcement.LeaseRequired, "this prefix requires an exclusive lease, and the landing presents none covering it"));
+				problems.Add(new PathConflict(path, "lease", LeaseEnforcement.LeaseRequired,
+					$"'{policy.LeasePrefixFor(path)}' requires an exclusive lease, and the landing presents none covering this path"));
 			}
 
 			var others = held.Where(lease => lease.Owner != record.Id && lease.Mode == LeaseMode.Exclusive && LeaseRules.Covers(lease.Prefix, path)).ToList();
 			foreach (var other in others)
 			{
-				warnings.Add($"{path} is under '{other.Prefix}', leased exclusively by workspace {other.Owner}.");
+				warnings.Add($"{path} is under '{other.Prefix}', leased exclusively by workspace '{(await repo.FindWorkspaceAsync(other.Owner, ct))?.Name ?? other.Owner}'.");
 			}
 		}
 
@@ -679,9 +693,12 @@ public sealed class LandingService : ILanding, ILineDelivery
 		return owned;
 	}
 
+	private static string NamesMessage(WorkspaceRecord record, IReadOnlyList<PathConflict> names) =>
+		$"Workspace '{record.Name}' adds {names.Count} path(s) that not every machine can hold: {TreeNames.Describe(names)}. Rename them and land again.";
+
 	private static string OwnedMessage(WorkspaceRecord record, IReadOnlyList<PathConflict> owned) =>
 		$"Workspace '{record.Name}' changes {owned.Count} path(s) that open lines own ({ContextBoundaryException.List(owned.Select(conflict => conflict.Path).ToList())}); " +
-		"only a line lands its subtree on mainline: make the change in a workspace on the line.";
+		$"only a line lands its subtree on mainline: {string.Join("; ", owned.Select(conflict => conflict.Detail).Distinct().Take(3))}.";
 
 	/// <summary>
 	/// Lands a workspace stacked on an open line into the line: its change merged onto the line's tree, as the line's next
@@ -724,12 +741,23 @@ public sealed class LandingService : ILanding, ILineDelivery
 			}
 
 			var lineWorking = await repo.Objects.ReadCommitAsync(line.Record.Working, ct);
+			if (await TreeNames.ProblemsAsync(repo.Objects, tree, lineWorking.Tree, ct) is { Count: > 0 } names)
+			{
+				var refused = Result(LandOutcome.Rejected, NamesMessage(record, names), null, null, names, plan.Touched.Count, []);
+				if (!request.DryRun)
+				{
+					await RecordIntoLineAsync(request, refused, null, ct);
+				}
+
+				return refused;
+			}
+
 			var policy = await RepoPolicy.LoadAsync(repo.Trees, lineWorking.Tree, ct);
 			var warnings = new List<string>();
 			var leaseProblems = await CheckLeasesAsync(record, request, plan.Touched, policy, warnings, ct);
 			if (leaseProblems.Count > 0)
 			{
-				var refused = Result(LandOutcome.Rejected, "The landing does not hold the leases it needs.", null, null, leaseProblems, plan.Touched.Count, []);
+				var refused = Result(LandOutcome.Rejected, LeasesMissing, null, null, leaseProblems, plan.Touched.Count, []);
 				if (!request.DryRun)
 				{
 					await RecordIntoLineAsync(request, refused, null, ct);
@@ -814,6 +842,6 @@ public sealed class LandingService : ILanding, ILineDelivery
 	private static string FirstLine(string text)
 	{
 		var line = text.Split('\n')[0].Trim();
-		return line.Length == 0 ? "(no intent)" : line;
+		return line.Length == 0 ? MainState.NoIntent : line;
 	}
 }

@@ -64,6 +64,10 @@ public sealed class StudioApp(StudioOptions options) : IAsyncDisposable
 		app = builder.Build();
 		app.UseForwardedHeaders();
 		app.UseExceptionHandler("/error", createScopeForErrors: true);
+		// An address nothing lives at gets a page that says so, with the status kept; jobs and scripts keep the bare status.
+		app.UseWhen(context => HttpMethods.IsGet(context.Request.Method) && context.Request.Headers.Accept.ToString().Contains("text/html", StringComparison.OrdinalIgnoreCase),
+			branch => branch.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true));
+		app.UseRouting(); // after the page for unknown addresses, so that its own address is routed
 		if (options.UsesEntra)
 		{
 			app.UseAuthentication();
@@ -85,8 +89,15 @@ public sealed class StudioApp(StudioOptions options) : IAsyncDisposable
 		}
 		await app.StartAsync();
 		Address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses.FirstOrDefault();
-		Runs.ReportBase = () => options.PublicUrl ?? Address ?? options.Url;
+		Runs.ReportBase = () => options.PublicUrl ?? Reachable(Address ?? options.Url);
 	}
+
+	/// <summary>
+	/// An address a job on this machine can report to: a Studio that listens on every interface (0.0.0.0, [::], + or *) is
+	/// reached over loopback. Jobs elsewhere need <c>-public-url</c>.
+	/// </summary>
+	internal static string Reachable(string address) =>
+		System.Text.RegularExpressions.Regex.Replace(address, @"^(https?://)(0\.0\.0\.0|\[::\]|\+|\*)(?=[:/]|$)", "${1}127.0.0.1");
 
 	/// <summary>
 	/// Sign-in with Microsoft Entra ID: OpenID Connect (authorization code flow) into a cookie session. A request without

@@ -1,6 +1,6 @@
 ---
 name: bassia-dev
-description: Start, check, rebuild or stop the Bassia dev stack - Azurite (Azure Blob Storage), PostgreSQL, and bassia-server and Bassia Studio built from this checkout, all in Docker containers via Docker Compose - and give the user the clickable Bassia Studio URL. Use when asked to run, start, open, preview or try Bassia (or Bassia Studio, the web UI) locally, to see a change in the UI, to rebuild or restart the local stack, to get its URL or token, to show its logs, or to stop or wipe it. Accepts optional arguments - a step (`up` (default), `status`, `token`, `logs`, `down`) and the words `purge`, `no-build`, `no-browser`, `port <n>`, `studio-port <n>`.
+description: Start, check, rebuild or stop the Bassia dev stack - Azurite (Azure Blob Storage), PostgreSQL, and bassia-server and Bassia Studio built from this checkout, all in Docker containers via Docker Compose - and give the user the clickable Bassia Studio URL. Use when asked to run, start, open, preview or try Bassia (or Bassia Studio, the web UI) locally, to see a change in the UI, to rebuild or restart the local stack, to get its URL or token, to show its logs, or to stop or wipe it. Accepts optional arguments - a step (`up` (default), `status`, `token`, `logs`, `down`) and the words `purge`, `no-build`, `no-browser`, `runs`, `port <n>`, `studio-port <n>`.
 ---
 
 # bassia-dev
@@ -29,6 +29,7 @@ Run the script with PowerShell 7 from the root of this checkout: `pwsh -NoProfil
 | `down` | `dev-down`: stop, keep the data in volumes |
 | `purge` | `dev-down -Purge`: also delete the volumes, the token and the remembered ports |
 | `no-build` | `-NoBuild`: start the images built last time |
+| `runs` | `-Runs`: Studio starts agentic runs in its container, with Claude Code (needs `$env:ANTHROPIC_API_KEY`) or `-Agent <command>`. Remembered |
 | `no-browser` | `-NoBrowser` (always the case when `$env:CI` is set or there is no display) |
 | `port <n>`, `studio-port <n>` | `-Port <n>` (server), `-StudioPort <n>`; also `-BlobPort`, `-PostgresPort`. Remembered for later runs |
 

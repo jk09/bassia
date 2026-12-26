@@ -4,8 +4,15 @@
 
 <PageTitle>Agentic runs · Bassia Studio</PageTitle>
 <h1>Agentic runs</h1>
-<p class="muted">Each run works in a workspace of its own and records its task there as the replay recipe. Runs started here execute on @(RunService.HostName ?? "no run host") and stream their output; runs started with the CLI are listed from their workspaces.</p>
-<div class="diffbar"><span class="spacer"></span><a class="btn primary" href="/runs/new">New run</a></div>
+<p class="muted">Each run works in a workspace of its own and records its task there as the replay recipe. @(RunService.HostName is { } host ? $"Runs started here execute on the run host '{host}' and stream their output; runs" : "Runs") started with the CLI are listed from their workspaces.</p>
+@if (!RunService.Enabled)
+{
+	<NoRunHost />
+}
+else if (User.CanChange)
+{
+	<div class="diffbar"><span class="spacer"></span><a class="btn primary" href="/runs/new">New run</a></div>
+}
 <Banner Notice="@Notice" Error="@Error" />
 @if (views.Count == 0 && Error is null)
 {
@@ -14,12 +21,13 @@
 else
 {
 	<table class="list">
-		<tr><th>Run</th><th>Status</th><th>Workspace</th><th>By</th><th>Task</th><th>Started</th><th>Finished</th></tr>
+		<tr><th>Run</th><th>Status</th><th>Its work</th><th>Workspace</th><th>By</th><th>Task</th><th>Started</th><th>Finished</th></tr>
 		@foreach (var view in views)
 		{
 			<tr>
 				<td class="id"><a href="/runs/@view.RunId">@view.RunId</a></td>
 				<td><span class="st st-@view.Status">@view.Status</span></td>
+				<td>@(view.Fate ?? (Bassia.Studio.Runs.StudioRunStatus.IsLive(view.Status) ? "" : "not landed"))</td>
 				<td class="id">@if (view.WorkspaceId is { } ws) { <a href="/workspaces/@Format.Q(ws)">@(view.WorkspaceName ?? ws)</a> }</td>
 				<td>@view.Agent</td>
 				<td>@Format.FirstLine(view.Task ?? "", 70)</td>
@@ -32,6 +40,8 @@ else
 
 @code {
 	private IReadOnlyList<Bassia.Studio.Runs.RunView> views = [];
+
+	protected override bool LiveUpdates => true;
 
 	protected override async Task LoadAsync() => views = await RunService.ListAsync();
 

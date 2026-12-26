@@ -20,8 +20,8 @@ The installer checks these first and installs nothing when one is missing:
     then add `~/.dotnet` to `PATH` and set `DOTNET_ROOT=~/.dotnet`. Or use your package manager.
 - **The right package for the machine**: `win-x64`, `linux-x64`, `linux-arm64`, `osx-x64` or `osx-arm64`.
 
-Optional: [Claude Code](https://claude.com/claude-code) (`claude`) is the default agent and semantic merge resolver.
-Any other agent can be configured (`bassia config set -key agent.command ...`).
+Optional: [Claude Code](https://claude.com/claude-code) (`claude`) is the default agent.
+Any other agent can be configured (`bassia config set agent.command "<command>"`).
 
 ## Install
 

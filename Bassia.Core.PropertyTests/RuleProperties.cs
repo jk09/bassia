@@ -2,6 +2,8 @@ namespace Bassia.Core.PropertyTests;
 
 using Bassia.Core.Model;
 using Bassia.Core.Storage;
+using Bassia.Core.Text;
+using Bassia.Core.Version;
 
 /// <summary>Properties of the path rules (<see cref="IPathNames"/>, contracts PN-*).</summary>
 [Properties(Arbitrary = [typeof(Generators)], MaxTest = 300)]
@@ -44,6 +46,58 @@ public sealed class PathNamesProperties
 	[Property]
 	public Property Any_calls_keep_the_contracts() =>
 		DbcPropertyTest.CheckCalls(Make, new CallOptions { ArbMap = ArbMap.Default.Merge<PathStrings>() });
+}
+
+/// <summary>Properties of which paths a workspace records (<see cref="IRecordedPaths"/>, contracts RP-*), under the default and further ignore rules.</summary>
+[Properties(Arbitrary = [typeof(Generators)], MaxTest = 300)]
+public sealed class RecordedPathsProperties
+{
+	private static readonly RepoPolicy More = RepoPolicy.Parse("[ignore]\npaths = [\"a/\", \"*.log\", \"src/b\"]\n");
+
+	private static IRecordedPaths Make(bool more) => Dbc.Make<IRecordedPaths>(new RecordedPaths(more ? More : RepoPolicy.Default));
+
+	[Property]
+	public Property IsRecorded_keeps_the_contracts(RecordedPath path, bool more) => DbcPropertyTest.Check(() => Make(more), r => r.IsRecorded(path.Value));
+
+	[Property]
+	public Property IsRecordedInto_keeps_the_contracts(RecordedPath folder, bool more) => DbcPropertyTest.Check(() => Make(more), r => r.IsRecordedInto(folder.Value));
+
+	[Property]
+	public Property Any_paths_keep_the_contracts(RawPath path, bool more) => DbcPropertyTest.Check(() => Make(more), r => (r.IsRecorded(path.Value), r.IsRecordedInto(path.Value)));
+}
+
+/// <summary>Properties of the names a folder may get (<see cref="ITreeNames"/>, contracts TN-*).</summary>
+[Properties(Arbitrary = [typeof(Generators)], MaxTest = 300)]
+public sealed class TreeNamesProperties
+{
+	[Property]
+	public Property Problem_keeps_the_contracts(FolderNames folder) =>
+		DbcPropertyTest.Check(() => Dbc.Make<ITreeNames>(new TreeNameRules()), t => t.Problem(folder.Name, folder.Names));
+}
+
+/// <summary>Properties of the conflict markers (<see cref="IConflictMarkers"/>, contracts CM-*).</summary>
+[Properties(Arbitrary = [typeof(Generators)], MaxTest = 300)]
+public sealed class ConflictMarkersProperties
+{
+	private static IConflictMarkers Make() => Dbc.Make<IConflictMarkers>(new ConflictMarkerRules());
+
+	[Property]
+	public Property HasMarkers_keeps_the_contracts(MarkedText text) => DbcPropertyTest.Check(Make, m => m.HasMarkers(text.Value));
+
+	[Property]
+	public Property Materialize_keeps_the_contracts(MarkedText? baseText, ConflictSide first, ConflictSide second, ConflictSide[] more) =>
+		DbcPropertyTest.Check(Make, m => m.Materialize(baseText?.Value, [first, second, .. more]));
+
+	/// <summary>Resolving means removing the marker lines: what is left is recognized as resolved when no side had markers of its own.</summary>
+	[Property]
+	public bool Removing_the_marker_lines_resolves_a_conflict(NonNull<string> ours, NonNull<string> theirs)
+	{
+		var (a, b) = (ours.Get.Replace('<', '('), theirs.Get.Replace('<', '('));
+		(a, b) = (a.Replace('>', ')').Replace('|', '/'), b.Replace('>', ')').Replace('|', '/'));
+		var written = ConflictMarkers.Materialize(null, [new ConflictSide("mainline", a), new ConflictSide("mine", b)]);
+		var kept = written.Split('\n').Where(line => !(line.StartsWith("<<<<<<< ") || line.StartsWith("||||||| ") || line.StartsWith(">>>>>>> ") || line == "======="));
+		return ConflictMarkers.HasMarkers(written) && !ConflictMarkers.HasMarkers(string.Join('\n', kept));
+	}
 }
 
 /// <summary>Properties of the lease rules (<see cref="ILeaseRules"/>, contracts LR-*).</summary>

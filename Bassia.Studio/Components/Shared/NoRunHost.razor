@@ -1,0 +1,5 @@
+@* Why this Studio cannot start runs, and what to do instead. *@
+<p class="notice">This Studio has no run host, so it cannot start runs itself. Start them in a clone of the server
+	(<code>bassia agent start -prompt "..."</code>); they show up here. To start them from this page, start Studio with
+	<code>-run-host local</code> (runs on Studio's machine) or <code>-run-host aca</code> (Azure Container Apps jobs); the
+	dev stack does with <code>dev-up -Runs</code>.</p>

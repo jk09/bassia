@@ -1,8 +1,10 @@
 @page "/lines/{Id}"
 @inherits StudioPage
 
+@inject Bassia.Studio.Runs.RunService RunService
+
 <PageTitle>Line @(line?.Name ?? Id) · Bassia Studio</PageTitle>
-<h1>Line @(line?.Name ?? Id)</h1>
+<h1>@(line is null && Error is not null ? "No such line" : $"Line {line?.Name ?? Id}")</h1>
 <Banner Notice="@Notice" Error="@Error" />
 @if (line is not null && diff is not null)
 {
@@ -15,8 +17,8 @@
 		<button class="btn" disabled="@Busy" @onclick="CheckAsync" title="Could the line's landings be delivered now? (dry run)">Check delivery</button>
 		<ConfirmButton Label="Deliver" Class="primary" Question="@($"Land {state.Pending.Count} landing(s) on mainline?")" Disabled="@(!act || state.Pending.Count == 0)" OnConfirm="DeliverAsync" />
 		<button class="btn" disabled="@(!act)" @onclick="SyncAsync" title="Read mainline's head in the read-only paths">Sync</button>
-		<a class="btn" href="/workspaces/new?on=@Format.Q(line.Name)">New workspace on this line</a>
-		<a class="btn" href="/runs/new?on=@Format.Q(line.Name)">Run an agent on this line</a>
+		@if (User.CanChange && line.IsOpen) { <a class="btn" href="/workspaces/new?on=@Format.Q(line.Name)">New workspace on this line</a> }
+		@if (RunService.Enabled && User.CanChange && line.IsOpen) { <a class="btn" href="/runs/new?on=@Format.Q(line.Name)">Run an agent on this line</a> }
 		<a class="btn" href="/workspaces/@Format.Q(line.Id)/files">Files</a>
 		<span class="spacer"></span>
 		<button class="btn" disabled="@(!act || state.Pending.Count > 0)" @onclick="() => CloseAsync(false)" title="Refused while landings wait for delivery">Close</button>
@@ -30,7 +32,7 @@
 	{
 		<div class="outcome o-@check.Outcome">
 			<strong>@check.Outcome</strong> @check.Message
-			@if (check.Seq is { } landed && check.Line is null) { <a href="/log/@landed">seq @landed</a> }
+			@(" ")@if (check.Seq is { } landed && check.Line is null) { <a href="/log/@landed">seq @landed</a> }
 		</div>
 		@if (check.Conflicts.Count > 0)
 		{
@@ -44,7 +46,7 @@
 	<table class="list facts">
 		<tr><td>status</td><td><span class="st st-@record.Status">@record.Status</span></td></tr>
 		<tr><td>owns</td><td><code>@string.Join(", ", spec.WritablePatterns)</code> <span class="access access-writable">writable</span>
-			<span class="muted">only this line lands these paths on mainline</span></td></tr>
+			<span class="muted">@(line.IsOpen ? "only this line lands these paths on mainline" : "until it was closed; any workspace lands these paths now")</span></td></tr>
 		<tr><td>reads</td><td>@if (spec.ReadOnlyPatterns.Count > 0) { <code>@string.Join(", ", spec.ReadOnlyPatterns)</code> <span class="access access-read-only">read-only</span> }
 			else { <span class="muted">nothing else</span> }</td></tr>
 		<tr><td>base</td><td><a href="/log/@record.BaseSeq">mainline seq @record.BaseSeq</a></td></tr>
@@ -92,7 +94,7 @@
 					<td>@entry.Landed.Author</td>
 					<td title="@string.Join("\n", entry.Paths)">@entry.Paths.Count</td>
 					<td>@(entry.Delivered ? "yes" : "waiting")</td>
-					<td>@Format.FirstLine(entry.Landed.Intent)</td>
+					<td>@Format.FirstLine(string.IsNullOrWhiteSpace(entry.Landed.Intent) ? "(no intent)" : entry.Landed.Intent)</td>
 				</tr>
 			}
 		</table>
@@ -122,10 +124,18 @@
 	{
 		var repo = await Client.OpenAsync();
 		var lines = new LineService(repo);
-		var found = await lines.ResolveAsync(Id);
+		var found = await FindAsync(repo, lines);
 		(line, diff) = await Client.WorkspaceAsync(found.Id);
 		members = await lines.MembersAsync(line);
 		log = await lines.LogAsync(line, 50);
+	}
+
+	private async Task<WorkspaceState> FindAsync(Repository repo, LineService lines)
+	{
+		var known = await repo.Workspaces.FindAsync(Id);
+		return known.Count == 0 && await repo.FindWorkspaceAsync(Id) is null
+			? throw new VersionException($"No line '{Id}'. The Lines page lists the open ones.")
+			: await lines.ResolveAsync(Id);
 	}
 
 	private Task CheckAsync() => RunAsync(async () =>

@@ -161,7 +161,7 @@ if [ "$runtime_missing" = 1 ]; then
 fi
 
 if ! command -v claude >/dev/null 2>&1; then
-	step "note:    'claude' (Claude Code) is not on PATH; it is the default agent and merge resolver (agent.command, merge.resolver)"
+	step "note:    'claude' (Claude Code) is not on PATH; it is the default agent (agent.command)"
 fi
 
 [ "$ok" = 1 ] || fail "the requirements above are not met; nothing was installed."

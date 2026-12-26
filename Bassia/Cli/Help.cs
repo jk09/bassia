@@ -52,7 +52,7 @@ internal static class Help
 		"bassia agent start -prompt <text> [-land] [-detach]: a workspace per run; or bassia workspace create <name> and edit its folder yourself.",
 		"bassia workspace check <name>: can it land? needs-replay names the paths mainline rewrote meanwhile.",
 		"bassia workspace land <name>: onto mainline as the next seq; or agent replay <name> / workspace sync <name> when it conflicts.",
-		"bassia status, workspace list, agent list, mainline log, lease list, web: look at everything at any time."
+		"bassia status, workspace list, agent list, mainline log, lease list: look at everything at any time."
 	];
 
 	/// <summary>How an agent learns the rest.</summary>
@@ -68,7 +68,8 @@ internal static class Help
 	/// <summary><c>bassia help [&lt;command&gt; [&lt;subcommand&gt;]] [-all]</c>.</summary>
 	public static Task<int> RunAsync(Invocation invocation)
 	{
-		var words = invocation.Words.Concat((invocation.Get("command") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToList();
+		// Get reads the bare words and -command alike, joining several with commas.
+		var words = (invocation.Get("command") ?? "").Split([' ', ','], StringSplitOptions.RemoveEmptyEntries).ToList();
 		if (invocation.Has("all"))
 		{
 			words.Add("-all");
@@ -96,7 +97,7 @@ internal static class Help
 		{
 			return ProgramCli.UsageError("help", CommandTable.Replaced.TryGetValue(words[0], out var replacement)
 				? replacement
-				: $"Unknown command '{words[0]}'. Run 'bassia help' for the list of commands.");
+				: $"Unknown command '{words[0]}'.{Suggestions.ForCommand(words[0])} Run 'bassia help' for the list of commands.");
 		}
 
 		if (words.Count == 1)
@@ -104,9 +105,14 @@ internal static class Help
 			return group.IsGroup ? Group(group) : Command(group);
 		}
 
+		if (!group.IsGroup)
+		{
+			return ProgramCli.UsageError("help", $"'bassia {group.Name}' has no subcommands. Run 'bassia help {group.Name}'.");
+		}
+
 		var spec = group.FindChild(words[1]);
 		return spec is null
-			? ProgramCli.UsageError("help", $"'bassia {group.Name}' has no subcommand '{words[1]}'; it has {string.Join(", ", group.Nested.Select(candidate => candidate.Name))}.")
+			? ProgramCli.UsageError("help", $"'bassia {group.Name}' has no subcommand '{words[1]}'; it has {string.Join(", ", group.Nested.Select(candidate => candidate.Name))}.{Suggestions.ForSubcommand(group, words[1])}")
 			: Command(spec);
 	}
 

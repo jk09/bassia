@@ -9,7 +9,11 @@
 	/// <summary>The message for an expected failure (a version error or an unreachable server); others rethrow.</summary>
 	public static string? For(Exception ex) => ex switch
 	{
+		VersionException when Bassia.Stores.ServerConnection.StatusOf(ex) == System.Net.HttpStatusCode.Unauthorized =>
+			"The bassia-server refused Studio's token: it is missing, wrong, expired or revoked. Start Studio with the right one (-token, or BASSIA_STUDIO_TOKEN).",
 		VersionException or StudioForbiddenException => ex.Message,
+		// A path or name that cannot be one, said by the rule that checked it.
+		ArgumentException { ParamName: null } => ex.Message,
 		HttpRequestException http => $"The bassia-server is unreachable or refused the request: {http.Message}",
 		_ => null
 	};

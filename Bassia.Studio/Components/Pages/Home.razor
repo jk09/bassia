@@ -13,7 +13,7 @@
 			<div class="muted">open workspaces</div>
 			@if (User.CanChange)
 			{
-				<div class="card-action"><a class="btn primary" href="/workspaces/new">+ New workspace</a></div>
+				@if (User.CanChange) { <div class="card-action"><a class="btn primary" href="/workspaces/new">+ New workspace</a></div> }
 			}
 		</div>
 		<div class="card">
@@ -25,12 +25,23 @@
 			}
 		</div>
 	</div>
+	@if (empty)
+	{
+		<section class="notice">
+			<strong>This monorepo is empty.</strong> To fill it, either
+			<ul>
+				<li>import git repositories, from a clone of the server: <code>bassia clone -from @Client.Server -path &lt;folder&gt; -token &lt;token&gt;</code>, then in it <code>bassia import -git &lt;url&gt;,&lt;url&gt; -history</code>; or</li>
+				<li>create a workspace @if (User.CanChange) { <a href="/workspaces/new">here</a> }, add files to it and land it.</li>
+			</ul>
+		</section>
+	}
 	<h2>Recent landings</h2>
 	<LogTable Entries="recent" />
 }
 
 @code {
 	private bool loaded;
+	private bool empty;
 	private int open;
 	private int liveRuns;
 	private int totalRuns;
@@ -46,6 +57,8 @@
 		totalRuns = runs.Count;
 		liveRuns = runs.Count(run => Bassia.Studio.Runs.StudioRunStatus.IsLive(run.Status));
 		recent = await Client.LogAsync(null, 10);
+		var main = await repo.GetMainAsync();
+		empty = (await repo.Objects.ReadTreeAsync(main.Tree)).Entries.Count == 0;
 		loaded = true;
 	}
 

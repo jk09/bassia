@@ -36,6 +36,10 @@ internal sealed class Invocation
 	public string? Get(string name) =>
 		Find(name) is { } option && Tokens(option) is { Count: > 0 } tokens ? string.Join(",", tokens) : null;
 
+	/// <summary>The switch's value when it was given by name, not as the bare argument.</summary>
+	public string? Named(string name) =>
+		Find(name) is { } option && parse.GetResult(option) is { Implicit: false, Tokens.Count: > 0 } given ? string.Join(",", given.Tokens.Select(token => token.Value)) : null;
+
 	public string Require(string name) => Get(name) ?? throw Usage($"-{name} is required.");
 
 	/// <summary>A comma-separated list switch, given once or repeated.</summary>

@@ -8,6 +8,22 @@ using Bassia.Core.Model;
 using Bassia.Core.Storage;
 using Bassia.Core.Version;
 
+/// <summary>Says which server could not be reached, and where, instead of the socket's bare "Connection refused".</summary>
+internal sealed class ReachHandler(string url, HttpMessageHandler inner) : DelegatingHandler(inner)
+{
+	protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+	{
+		try
+		{
+			return await base.SendAsync(request, ct);
+		}
+		catch (HttpRequestException ex)
+		{
+			throw new HttpRequestException(ex.HttpRequestError, $"Cannot reach the bassia-server at {url}: {ex.Message.TrimEnd('.')}. Is it running, and is the address right?", ex, ex.StatusCode);
+		}
+	}
+}
+
 /// <summary>A connection to a <c>bassia-server</c>: its base URL and the optional token (the server's shared one or a per-user one).</summary>
 public sealed class ServerConnection : IDisposable
 {
@@ -20,8 +36,8 @@ public sealed class ServerConnection : IDisposable
 		BaseUrl = url.TrimEnd('/');
 		// Replies are compressed by the server when asked (structural objects and JSON compress well).
 		Http = handler is null
-			? new HttpClient(new HttpClientHandler { AutomaticDecompression = System.Net.DecompressionMethods.All })
-			: new HttpClient(handler, false);
+			? new HttpClient(new ReachHandler(BaseUrl, new HttpClientHandler { AutomaticDecompression = System.Net.DecompressionMethods.All }))
+			: new HttpClient(new ReachHandler(BaseUrl, handler), false);
 		Http.BaseAddress = new Uri(BaseUrl + "/");
 		Http.Timeout = TimeSpan.FromMinutes(10);
 		if (token is not null)
@@ -44,6 +60,14 @@ public sealed class ServerConnection : IDisposable
 	public HttpClient Http { get; }
 
 	public HttpClient Blobs { get; }
+
+	private const string StatusKey = "http-status";
+
+	/// <summary>The HTTP status behind a failure this connection reported; null for one the server did not answer.</summary>
+	public static HttpStatusCode? StatusOf(Exception exception) => exception.Data[StatusKey] as HttpStatusCode?;
+
+	/// <summary>Whether <paramref name="url"/> can be a server's address: absolute, http or https.</summary>
+	public static bool IsUrl(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
 
 	public static string Path(string relative) => Api.Prefix.TrimStart('/') + "/" + relative;
 
@@ -85,8 +109,10 @@ public sealed class ServerConnection : IDisposable
 		}
 
 		throw new VersionException(response.StatusCode == HttpStatusCode.Unauthorized
-			? "The server refused the request: set server.token (bassia config set -key server.token -value <token>) or BASSIA_SERVER_TOKEN."
-			: $"The server answered {(int)response.StatusCode}: {message}");
+			? "The server refused the request: " + (response.RequestMessage?.Headers.Authorization is null
+				? "it needs a token. "
+				: "this clone's token is wrong, expired or revoked. ") + "Set server.token ('bassia config set server.token <token>') or BASSIA_SERVER_TOKEN."
+			: $"The server answered {(int)response.StatusCode}: {message}") { Data = { [StatusKey] = response.StatusCode } };
 	}
 
 	public void Dispose()

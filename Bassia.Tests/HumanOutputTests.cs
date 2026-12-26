@@ -71,10 +71,13 @@ public class HumanOutputTests
 			["message"] = "m",
 			["usage"] = "bassia <command> [-x] a|b *",
 			["rest_of_line"] = "_x_ and a_b",
+			["prose"] = "Give -path <dir>, *.md or 'bassia help <command>'; [this](link) `too`.",
+			["plain"] = "R:\\acme [optional] a -> b",
 			["drawn"] = "one ``` two\nthree"
 		});
 
-		Assert.Equal("m\n\n- **usage:** bassia \\<command\\> \\[-x\\] a\\|b \\*\n- **rest_of_line:** \\_x\\_ and a_b\n\n## drawn\n\n````\none ``` two\nthree\n````", text);
+		Assert.Equal("m\n\n- **usage:** `bassia <command> [-x] a|b *`\n- **rest_of_line:** \\_x\\_ and a_b\n" +
+			"- **prose:** Give -path `<dir>`, `*.md` or `bassia help <command>`; \\[this](link) \\`too\\`.\n- **plain:** R:\\acme [optional] a -> b\n\n## drawn\n\n````\none ``` two\nthree\n````", text);
 	}
 
 	[Fact]

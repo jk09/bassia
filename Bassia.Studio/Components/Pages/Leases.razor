@@ -3,7 +3,7 @@
 
 <PageTitle>Leases · Bassia Studio</PageTitle>
 <h1>Leases</h1>
-<p class="muted">A lease reserves a path prefix for a workspace, like a Perforce lock: exclusive leases keep other workspaces from landing there; intent leases only announce work. Leases expire on their own.</p>
+<p class="muted">A lease reserves a path prefix for a workspace, like a Perforce lock: while an exclusive lease lives, no other workspace gets one there, and a landing there by another workspace is warned about; it is refused only where <code>.bassia.toml</code> requires a lease. Intent leases only announce work. Leases expire on their own.</p>
 <Banner Notice="@Notice" Error="@Error" />
 @if (leases.Count == 0)
 {
@@ -37,7 +37,7 @@ else
 @if (User.CanChange)
 {
 	<h2>Acquire</h2>
-	<div class="form">
+	<form class="form" @onsubmit="AcquireAsync">
 		<label>Prefix <input @bind="prefix" placeholder="src/payments" /></label>
 		<label>Mode
 			<select @bind="mode">
@@ -55,8 +55,8 @@ else
 			</select>
 		</label>
 		<label>Time to live (minutes) <input type="number" min="1" @bind="minutes" /></label>
-		<div><button class="btn primary" disabled="@Busy" @onclick="AcquireAsync">Acquire</button></div>
-	</div>
+		<div><button class="btn primary" disabled="@Busy" type="submit">Acquire</button></div>
+	</form>
 }
 
 @code {
@@ -68,7 +68,7 @@ else
 	private int minutes = 60;
 
 	private IEnumerable<WorkspaceState> Mine() =>
-		names.Values.Where(state => state.IsOpen && (User.IsAdmin || state.Record.Owner == User.Name)).OrderBy(state => state.Name);
+		names.Values.Where(state => state.IsOpen && !state.Record.IsLine && (User.IsAdmin || state.Record.Owner == User.Name)).OrderBy(state => state.Name);
 
 	protected override bool LiveUpdates => true;
 
@@ -86,9 +86,14 @@ else
 			throw new VersionException("Choose the workspace the lease is for.");
 		}
 
-		var result = await Actions.AcquireLeaseAsync(prefix, mode, workspace, TimeSpan.FromMinutes(Math.Max(1, minutes)));
+		if (minutes < 1)
+		{
+			throw new VersionException("A lease lives at least one minute: give 1 or more.");
+		}
+
+		var result = await Actions.AcquireLeaseAsync(prefix, mode, workspace, TimeSpan.FromMinutes(minutes));
 		return result.Lease is { } lease
-			? $"Leased '{(lease.Prefix.Length == 0 ? "/" : lease.Prefix)}' ({lease.Mode.ToString().ToLowerInvariant()}) until {Format.Time(lease.Expires)}; fencing token {lease.Token}."
+			? $"{(leases.Any(held => held.Id == lease.Id) ? "Renewed" : "Leased")} '{(lease.Prefix.Length == 0 ? "/" : lease.Prefix)}' ({lease.Mode.ToString().ToLowerInvariant()}) until {Format.Time(lease.Expires)}; fencing token {lease.Token}."
 			: throw new VersionException($"Not granted: held by {string.Join(", ", result.Blocking.Select(b => $"'{b.Prefix}' ({names.GetValueOrDefault(b.Owner)?.Name ?? b.Owner})"))}.");
 	});
 

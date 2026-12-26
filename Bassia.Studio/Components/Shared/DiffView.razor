@@ -33,7 +33,7 @@ else
 			{
 				<div class="attn">@summary</div>
 			}
-			else if (Split && file.Rows is { } rows)
+			@if (Split && file.Rows is { } rows)
 			{
 				<table class="split">
 					@foreach (var row in rows)
@@ -93,15 +93,16 @@ else
 
 			var patch = await Client.Repo.Diffs.PatchAsync(record);
 			IReadOnlyList<SplitRow>? rows = null;
-			if (Split && patch.Hunks is not null && !patch.Binary)
+			if (Split && (patch.Hunks ?? patch.Rewrite) is not null && !patch.Binary)
 			{
 				var oldText = await Client.TextAsync(record.Old) ?? "";
 				var newText = await Client.TextAsync(record.New) ?? "";
 				rows = SplitDiff.Build(oldText, newText);
 			}
 
+			var text = patch.Hunks ?? patch.Rewrite;
 			var summary = patch.Hunks is null ? patch.Summary ?? (patch.Binary ? "binary content" : "no line changes") : null;
-			reviews.Add(new FileReview(record, patch.Added, patch.Deleted, patch.Hunks, rows, summary));
+			reviews.Add(new FileReview(record, patch.Added, patch.Deleted, text, rows, summary));
 		}
 
 		files = reviews;

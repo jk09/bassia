@@ -4,7 +4,7 @@ Bassia's storage traits and rule classes state their guarantees as Design-by-Con
 postconditions and invariants written with `System.Diagnostics.Contracts` and checked at run time by
 [ContractCheck](https://github.com/jk09/ContractExpressions) (`external/ContractExpressions`, a git submodule). Each
 clause is registered with `Dbc.Def` in a `[ContractClassFor]` class next to its interface (`*.Contracts.cs` in
-`Bassia.Core/Storage` and `Bassia.Core/Model`), and its message starts with the identifier below, so a violation names
+`Bassia.Core/Storage`, `Bassia.Core/Model`, `Bassia.Core/Text` and `Bassia.Core/Version`), and its message starts with the identifier below, so a violation names
 the rule it broke:
 
 ```
@@ -19,7 +19,7 @@ changes, it gets a new number and the old one is retired here.
 | Where | How |
 | --- | --- |
 | Property tests | `Bassia.Core.PropertyTests` wraps the memory stores, the disk store and the rule implementations with `Dbc.Make` and drives them with FsCheck: single calls and generated call sequences, every clause checked (`ContractChecks.Sequential` on). The contracts are the oracle: a postcondition or invariant that fails fails the property. |
-| `BASSIA_CONTRACTS=1` | The stores a `Repository` is given, its chunker, and the `PathNames` and `LeaseRules` rules go behind checking proxies (`ContractChecks.Wrap`). Only the clauses marked *always* are checked: they look at a call's arguments and result, cost no round trip and hold under any concurrency. |
+| `BASSIA_CONTRACTS=1` | The stores a `Repository` is given, its chunker, and the `PathNames`, `LeaseRules` and `ConflictMarkers` rules go behind checking proxies (`ContractChecks.Wrap`). Only the clauses marked *always* are checked: they look at a call's arguments and result, cost no round trip and hold under any concurrency. |
 | `BASSIA_CONTRACTS=sequential` | The *sequential* clauses too: those that ask the store again (the head before and after a swap, a second read, the live leases). Each costs a round trip that blocks a thread, and they compare with the state before the call, so they hold only while nothing else writes the store - for single-writer diagnostics, not a server. |
 
 Off by default. `ContractChecks.Enabled` and `ContractChecks.Sequential` set the same in code, before the objects are
@@ -29,7 +29,8 @@ A proxy implements only its contract interface. Optional capabilities of a store
 `IObjectBatchWriter`, `IObjectPrefetcher`) are looked up on the object behind it (`ContractChecks.Capability`).
 
 `PathNames` and `LeaseRules` stay static facades with the same API; they forward to `PathNames.Rules`
-(`IPathNames`, implemented by `PathNameRules`) and `LeaseRules.Rules` (`ILeaseRules`, `LeaseRuleSet`). `ObjectAccess`
+(`IPathNames`, implemented by `PathNameRules`) and `LeaseRules.Rules` (`ILeaseRules`, `LeaseRuleSet`); `ConflictMarkers`
+is one too (`IConflictMarkers`, `ConflictMarkerRules`). `ObjectAccess`
 reaches the chunker as `IChunker`; `Chunker.Cut(ReadOnlySpan<byte>)` stays off the interface, since a proxy cannot pass
 a `ref struct`, and `ObjectAccess.Identify` uses the chunker directly.
 
@@ -53,6 +54,9 @@ is one to report:
 | LS | `ILeaseStore` | its docs, `Lease` (fencing tokens grow with every grant); "Leases" |
 | LR | `ILeaseRules` | "Leases"; `LeaseRuleSet` (hierarchical X / IX locking) |
 | PN | `IPathNames` | `PathNames` (canonical repository paths); "Concepts" |
+| CM | `IConflictMarkers` | its docs; "Workspaces" (Sync): a conflict is resolved once its marker lines are gone |
+| RP | `IRecordedPaths` | its docs; `RepoPolicy.DefaultIgnore`; "Workspaces": what a snapshot records |
+| TN | `ITreeNames` | its docs; "Landing on mainline": names every machine can hold |
 | CH | `IChunker` | `Chunker`, `ChunkParameters`; "Architecture" (FastCDC) |
 | LP | loops (`ContractChecks.Loop`) | the loop's method: `Chunker.Split`, `PathNameRules.Ancestors`, `LineDiff.Matches`, `Tree.Find`, `Tree.Of`, `Trees.DiffAsync`, `Repository.MainAtSeqAsync`, `Repository.EnsureIndexedAsync` |
 
@@ -237,6 +241,39 @@ is one to report:
 | PN-20 | post | always | `Ancestors` | the ancestors start at the root |
 | PN-21 | post | always | `Ancestors` | the ancestors of a prefix other than the root are proper prefixes of it, each ending with '/' |
 | PN-22 | post | always | `Ancestors` | a prefix has one ancestor per name above it, the root included |
+
+### CM - `IConflictMarkers`
+
+| Id | Kind | Checked | Members | Spec |
+| --- | --- | --- | --- | --- |
+| CM-1 | pre, throws ArgumentNullException | always | `HasMarkers` | the text is given |
+| CM-2 | post | always | `HasMarkers` | a text has markers exactly when one of its lines starts with seven '<', '\|' or '>' and a space |
+| CM-3 | pre, throws ArgumentException | always | `Materialize` | a conflict has at least two sides |
+| CM-4 | post | always | `Materialize` | a conflict written into a folder is always recognized as unresolved |
+| CM-5 | post | always | `Materialize` | the text of every side and of the base is in it, unchanged |
+
+### RP - `IRecordedPaths`
+
+| Id | Kind | Checked | Members | Spec |
+| --- | --- | --- | --- | --- |
+| RP-1 | pre, throws ArgumentNullException | always | `IsRecorded` | the path is given |
+| RP-2 | pre, throws ArgumentException | always | `IsRecorded` | every name of the path is a valid name |
+| RP-3 | post | always | `IsRecorded` | the marker of a workspace's folder is never recorded, in any case |
+| RP-4 | post | always | `IsRecorded` | a file is recorded only in a folder that is recorded into |
+| RP-5 | pre, throws ArgumentNullException | always | `IsRecordedInto` | the folder is given |
+| RP-6 | pre, throws ArgumentException | always | `IsRecordedInto` | every name of the folder's path is a valid name |
+| RP-7 | post | always | `IsRecordedInto` | nothing under a .git or .bassia folder is ever recorded, in any case |
+| RP-8 | post | always | `IsRecordedInto` | the root is always recorded into |
+
+### TN - `ITreeNames`
+
+| Id | Kind | Checked | Members | Spec |
+| --- | --- | --- | --- | --- |
+| TN-1 | pre, throws ArgumentNullException | always | `Problem` | the name and its neighbours are given |
+| TN-2 | post | always | `Problem` | a name longer than 255 bytes is refused |
+| TN-3 | post | always | `Problem` | a name that differs only by case from a neighbour is refused |
+| TN-4 | post | always | `Problem` | .git is refused in any case, and so are the names Windows takes for it |
+| TN-5 | post | always | `Problem` | every other name is accepted |
 
 ### CH - `IChunker`
 

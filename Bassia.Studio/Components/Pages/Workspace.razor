@@ -1,8 +1,10 @@
 @page "/workspaces/{Id}"
 @inherits StudioPage
+@inject Bassia.Studio.Runs.RunService RunService
 
 <PageTitle>@(state?.Name ?? Id) · Bassia Studio</PageTitle>
 <h1>Workspace @(state?.Name ?? Id)</h1>
+<UnsavedText When="() => UnsavedMerge" OnLeave="() => merging = null" />
 <Banner Notice="@Notice" Error="@Error" />
 @if (state is not null && diff is not null)
 {
@@ -14,11 +16,14 @@
 		<button class="btn" disabled="@Busy" @onclick="CheckAsync" title="Would it land now? (dry run)">Check</button>
 		<ConfirmButton Label="@(line is null ? "Land" : "Land into line")" Class="primary" Question="@(line is null ? "Land on mainline?" : $"Land into line {line.Name}?")" Disabled="@(!act || record.IsLine)" OnConfirm="LandAsync" />
 		<button class="btn" disabled="@(!act)" @onclick="SyncAsync" title="Rebase onto the newest base">Sync</button>
-		<button class="btn" disabled="@(!act)" @onclick="UndoAsync" title="Undo the last operation (undo again to redo)">Undo</button>
+		<button class="btn" disabled="@(!act)" @onclick="UndoAsync" title="Undo the last operation (undo again to redo it)">Undo</button>
 		<a class="btn" href="/workspaces/@Format.Q(state.Id)/files">Files</a>
-		<a class="btn" href="/workspaces/new?on=@Format.Q(state.Name)">Stack on this</a>
-		<a class="btn" href="/workspaces/new?clone=@Format.Q(state.Name)">Clone</a>
-		<a class="btn" href="/runs/new?on=@Format.Q(state.Name)">Run an agent on this</a>
+		@if (User.CanChange)
+		{
+			<a class="btn" href="/workspaces/new?on=@Format.Q(state.Name)">Stack on this</a>
+			<a class="btn" href="/workspaces/new?clone=@Format.Q(state.Name)">Clone</a>
+		}
+		@if (RunService.Enabled && User.CanChange) { <a class="btn" href="/runs/new?on=@Format.Q(state.Name)">Run an agent on this</a> }
 		@if (record.Run is { } lastRun)
 		{
 			<a class="btn" href="/runs/@lastRun.RunId">Its run</a>
@@ -39,7 +44,7 @@
 	{
 		<div class="outcome o-@check.Outcome">
 			<strong>@check.Outcome</strong> @check.Message
-			@if (check.Seq is { } landed) { <a href="/log/@landed">seq @landed</a> }
+			@(" ")@if (check.Line is { } into) { <a href="/lines/@Format.Q(into)">line @into</a> } else if (check.Seq is { } landed) { <a href="/log/@landed">seq @landed</a> }
 		</div>
 		@if (check.Conflicts.Count > 0)
 		{
@@ -82,7 +87,7 @@
 					{
 						<code>@(record.Context is { Count: > 0 } rules ? string.Join(", ", rules) : "all")</code>
 					}
-					<span class="muted">the paths this workspace contains</span>
+					@(" ")<span class="muted">the paths this workspace contains</span>
 					@if (act) { <button class="btn small" @onclick="StartContext">Change</button> }
 				}
 			</td>
@@ -118,6 +123,7 @@
 					<div>
 						<button class="btn primary" disabled="@(!act)" @onclick="() => ResolveAsync(conflict.Path, ConflictChoice.Merged)">Save merged</button>
 						<button class="btn" @onclick="() => merging = null">Cancel</button>
+						<label class="check"><input type="checkbox" @bind="allowMarkers" /> the marker lines belong in this file</label>
 					</div>
 				}
 				else
@@ -174,6 +180,10 @@
 	private string intent = "";
 	private string? merging;
 	private string mergedText = "";
+	private string mergeStart = "";
+	private bool allowMarkers;
+
+	private bool UnsavedMerge => merging is not null && mergedText != mergeStart;
 
 	protected override bool LiveUpdates => true;
 
@@ -185,11 +195,14 @@
 		working = await Client.Repo.Objects.ReadCommitAsync(state.Record.Working);
 		line = state.Record.Parent is { } parent && await Client.Repo.FindWorkspaceAsync(parent) is { IsOpen: true, Record.IsLine: true } open ? open : null;
 		conflicts = await Actions.ConflictsAsync(state.Id);
-		operations = [];
+		// Filled apart and then shown: two loads may overlap (an action's and a live one's).
+		var log = new List<OperationEntry>();
 		await foreach (var entry in Client.Repo.LogAsync(HeadName.Workspace(state.Id), 50))
 		{
-			operations.Add(entry);
+			log.Add(entry);
 		}
+
+		operations = log;
 	}
 
 	private void StartDescribe()
@@ -243,9 +256,8 @@
 
 	private Task UndoAsync() => RunAsync(async () =>
 	{
-		var description = state!.Operation.Description;
-		await Actions.UndoAsync(state.Id);
-		return $"Undid '{description}'. Undo again to redo.";
+		var undone = (await Actions.UndoAsync(state!.Id)).Operation.Description;
+		return (undone.StartsWith("redo ", StringComparison.Ordinal) ? $"Redid '{undone[5..]}'." : $"Undid '{undone[5..]}'.") + " Undo again to go back.";
 	});
 
 	private Task RestoreAsync(ObjectId op) => RunAsync(async () =>
@@ -262,13 +274,14 @@
 
 	private async Task StartMergeAsync(StoredConflict conflict)
 	{
-		mergedText = await Actions.ConflictTextAsync(conflict);
+		mergedText = mergeStart = await Actions.ConflictTextAsync(conflict);
+		allowMarkers = false;
 		merging = conflict.Path;
 	}
 
 	private Task ResolveAsync(string path, ConflictChoice choice) => RunAsync(async () =>
 	{
-		await Actions.ResolveAsync(state!.Id, path, choice, choice == ConflictChoice.Merged ? mergedText : null);
+		await Actions.ResolveAsync(state!.Id, path, choice, choice == ConflictChoice.Merged ? mergedText : null, allowMarkers);
 		merging = null;
 		return $"Resolved {path} ({choice.ToString().ToLowerInvariant()}).";
 	});

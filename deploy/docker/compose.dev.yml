@@ -72,7 +72,9 @@ services:
     image: bassia-dev-studio
     build:
       context: ../..
-      dockerfile: deploy/docker/studio.Dockerfile
+      dockerfile: ${BASSIA_DEV_STUDIO_DOCKERFILE:-deploy/docker/studio.Dockerfile}
+      args:
+        AGENT_PACKAGE: ${BASSIA_DEV_AGENT_PACKAGE:-none}
     network_mode: service:azurite
     depends_on:
       - server
@@ -81,6 +83,10 @@ services:
       BASSIA_STUDIO_SERVER: http://127.0.0.1:${BASSIA_DEV_SERVER_PORT:-8180}
       BASSIA_STUDIO_TOKEN: ${BASSIA_DEV_TOKEN:?the token is required; run the stack with scripts/bassia-local-cloud.ps1 dev-up}
       BASSIA_STUDIO_LABEL: dev
+      # Agentic runs in this container, with dev-up -Runs.
+      BASSIA_STUDIO_RUN_HOST: ${BASSIA_DEV_RUN_HOST:-none}
+      BASSIA_STUDIO_AGENT: ${BASSIA_DEV_AGENT:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     restart: unless-stopped
 
 volumes:

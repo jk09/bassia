@@ -32,15 +32,24 @@ public sealed class TokenScenarios(ITestOutputHelper output) : ScenarioTest(outp
 		Assert.Contains("user.id", (await forger.FailAsync("whoami")).Str("error"));
 		Assert.Contains("user.id", (await forger.FailAsync("workspace", "create", "forged")).Str("error"));
 
+		// Alice checks the workspace out in a second clone; bob, a contributor too, may not move it, and no folder is left.
+		var laptop = await CloneAsync("laptop", "alice", issued.Str("token"));
+		await laptop.OkAsync("workspace", "checkout", "feature");
+		var bobs = await admin.OkAsync("token", "issue", "-user", "bob", "-role", "contributor");
+		var bob = await CloneAsync("bob", "bob", bobs.Str("token"));
+		Assert.Contains("alice", (await bob.FailAsync("workspace", "checkout", "feature")).Str("error"));
+		Assert.False(Directory.Exists(bob.WorkspacePath("feature")));
+		await admin.OkAsync("token", "revoke", bobs.Str("id"));
+
 		// A contributor manages no tokens; the admin lists them (never their secrets) and revokes one.
 		await alice.FailAsync("token", "list");
 		var listed = await admin.OkAsync("token", "list");
-		var entry = Assert.Single(listed.Tables("token"));
+		var entry = Assert.Single(listed.Tables("token"), token => token.Str("user") == "alice");
 		Assert.Equal(("alice", "contributor", "live"), (entry.Str("user"), entry.Str("role"), entry.Str("status")));
 		Assert.DoesNotContain(issued.Str("token"), listed.Dump());
 
 		await admin.OkAsync("token", "revoke", issued.Str("id"));
 		Assert.Contains("server.token", (await alice.FailAsync("workspace", "list")).Str("error"));
-		Assert.Equal("revoked", Assert.Single((await admin.OkAsync("token", "list")).Tables("token")).Str("status"));
+		Assert.Equal("revoked", Assert.Single((await admin.OkAsync("token", "list")).Tables("token"), token => token.Str("user") == "alice").Str("status"));
 	}
 }

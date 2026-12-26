@@ -100,7 +100,10 @@ public sealed class RepoPolicy
 		ConflictRules.FirstOrDefault(rule => rule.Glob.IsMatch(path)).Policy ?? DefaultConflictPolicy;
 
 	public string EnforcementFor(string path) =>
-		LeaseRequired.Any(prefix => PathNames.IsUnder(path, prefix.TrimEnd('/'))) ? LeaseEnforcement.LeaseRequired : LeaseEnforcement.Optimistic;
+		LeasePrefixFor(path) is null ? LeaseEnforcement.Optimistic : LeaseEnforcement.LeaseRequired;
+
+	/// <summary>The <c>lease_required</c> prefix <paramref name="path"/> is under, or null when it needs no lease.</summary>
+	public string? LeasePrefixFor(string path) => LeaseRequired.FirstOrDefault(prefix => PathNames.IsUnder(path, prefix.TrimEnd('/')));
 
 	public bool IsIgnored(string path, bool directory = false) =>
 		Ignore.Any(glob => glob.IsMatch(directory ? path + "/" : path));

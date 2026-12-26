@@ -11,10 +11,12 @@
 		<span> / </span><a href="@Link(prefix)">@part</a>
 	}
 </div>
+<UnsavedText When="() => editing && text != original" OnLeave="() => editing = false" />
 <Banner Notice="@Notice" Error="@Error" />
 @if (state is not null)
 {
 	var act = User.CanChange && (User.IsAdmin || state.Record.Owner == User.Name) && state.IsOpen && !Busy;
+	var write = act && spec.IsWritable(FilePath);
 	<div class="panes">
 		<section class="pane tree">
 			@if (folder is not null)
@@ -43,10 +45,10 @@
 			}
 			@if (act)
 			{
-				<div class="form compact">
+				<form class="form compact" @onsubmit="StartNewAsync">
 					<label>New file <input @bind="newName" placeholder="@(PathNames.Join(folderPath, "name.txt"))" /></label>
-					<button class="btn" @onclick="StartNew">Create…</button>
-				</div>
+					<button class="btn" disabled="@Busy" type="submit">Create…</button>
+				</form>
 			}
 		</section>
 		@if (editing)
@@ -71,18 +73,20 @@
 					{
 						<a class="btn" href="/workspaces/@Format.Q(Id)">Resolve the conflict</a>
 					}
-					else if (act && content is not null)
+					else if (write && content is not null)
 					{
 						<button class="btn" @onclick="StartEdit">Edit</button>
 					}
 					<a class="btn" href="/raw?path=@Format.Q(FilePath)&workspace=@Format.Q(Id)">Download</a>
-					@if (act)
+					@if (write)
 					{
 						@if (renaming)
 						{
-							<input @bind="renameTo" />
-							<button class="btn" @onclick="RenameAsync">Move</button>
-							<button class="btn" @onclick="() => renaming = false">Cancel</button>
+							<form class="inline" @onsubmit="RenameAsync">
+								<input @bind="renameTo" aria-label="New path" />
+								<button class="btn" type="submit">Move</button>
+								<button class="btn" type="button" @onclick="() => renaming = false">Cancel</button>
+							</form>
 						}
 						else
 						{
@@ -91,6 +95,10 @@
 						<ConfirmButton Label="Delete" Class="danger" Question="Delete this file?" OnConfirm="DeleteAsync" />
 					}
 				</div>
+				@if (act && !write)
+				{
+					<p class="muted">This path is read-only here: the workspace's context-spec says so. Change the context on the <a href="/workspaces/@Format.Q(Id)">workspace's page</a> to edit it.</p>
+				}
 				@if (file.Kind == EntryKind.Conflict)
 				{
 					<p class="notice">This path holds an unresolved conflict.</p>
@@ -113,7 +121,7 @@
 
 	[SupplyParameterFromQuery(Name = "path")] public string? PathQuery { get; set; }
 
-	private string FilePath => PathNames.Normalize(PathQuery ?? "");
+	private string FilePath => Format.Path(PathQuery);
 
 	private WorkspaceState? state;
 
@@ -126,6 +134,7 @@
 	private string editPath = "";
 	private ObjectId? seen;
 	private string text = "";
+	private string original = "";
 	private string newName = "";
 	private bool renaming;
 	private string renameTo = "";
@@ -184,15 +193,44 @@
 	private void StartEdit()
 	{
 		(editPath, seen, text, editing) = (FilePath, file!.Id, content ?? "", true);
+		original = text;
 	}
 
-	private void StartNew()
+	/// <summary>Opens the editor for a new file, once its name can be one: said here, not after its text is written.</summary>
+	private Task StartNewAsync() => RunAsync(async () =>
 	{
-		var path = newName.Contains('/') ? newName : PathNames.Join(folderPath, newName);
+		if (string.IsNullOrWhiteSpace(newName))
+		{
+			throw new VersionException("Name the new file first.");
+		}
+
+		var path = PathNames.Normalize(newName.Contains('/') ? newName.Trim() : PathNames.Join(folderPath, newName.Trim()));
+		if (path.Length == 0 || newName.TrimEnd().EndsWith('/'))
+		{
+			throw new VersionException($"'{newName}' names a folder. Name a file in it: folders exist through their files.");
+		}
+
+		var repo = Client.Repo;
+		var tree = (await repo.Objects.ReadCommitAsync((await repo.ResolveWorkspaceAsync(Id)).Record.Working)).Tree;
+		if (await repo.Trees.GetAsync(tree, path) is { } existing)
+		{
+			throw new VersionException(existing.Kind == EntryKind.Tree
+				? $"'{path}' is a folder. Name a file in it, such as '{path}/name.txt'."
+				: $"'{path}' exists already; open it to edit it.");
+		}
+
+		for (var parent = PathNames.Parent(path); parent.Length > 0; parent = PathNames.Parent(parent))
+		{
+			if (await repo.Trees.GetAsync(tree, parent) is { Kind: not EntryKind.Tree })
+			{
+				throw new VersionException($"'{parent}' is a file, so it cannot hold '{path}'.");
+			}
+		}
+
 		(editPath, seen, text, editing) = (path, null, "", true);
-		Error = path.Length == 0 ? "Name the new file first." : null;
-		editing = path.Length > 0;
-	}
+		original = "";
+		return null;
+	}, reload: false);
 
 	private void StartRename()
 	{
@@ -208,7 +246,7 @@
 		var saved = PathNames.Normalize(editPath);
 		if (saved != FilePath)
 		{
-			Navigation.NavigateTo(Link(saved));
+			GoTo(Link(saved));
 		}
 
 		return $"Saved {saved} (a new snapshot of the workspace).";
@@ -217,15 +255,19 @@
 	private Task DeleteAsync() => RunAsync(async () =>
 	{
 		await Actions.DeleteAsync(state!.Id, FilePath, file!.Id);
-		Navigation.NavigateTo(Link(folderPath));
+		GoTo(Link(folderPath));
 		return $"Deleted {FilePath}.";
 	}, reload: false);
 
 	private Task RenameAsync() => RunAsync(async () =>
 	{
-		var to = PathNames.Normalize(renameTo);
+		var to = PathNames.Normalize(renameTo.Trim());
 		await Actions.RenameAsync(state!.Id, FilePath, to);
-		Navigation.NavigateTo(Link(to));
+		if (to != FilePath)
+		{
+			GoTo(Link(to));
+		}
+
 		return $"Moved {FilePath} to {to}.";
 	}, reload: false);
 }

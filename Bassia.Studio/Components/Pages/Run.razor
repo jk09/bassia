@@ -3,22 +3,27 @@
 @inject Bassia.Studio.Runs.RunService RunService
 
 <PageTitle>@RunId · Bassia Studio</PageTitle>
-<h1>Run @RunId <span class="st st-@status">@status</span></h1>
+<h1>Run @RunId@(" ")@if (status.Length > 0) { <span class="st st-@status">@status</span> }</h1>
 <Banner Notice="@Notice" Error="@Error" />
-@{
+@if (status.Length > 0)
+{
+	var failed = status is RunStatus.Failed or Bassia.Studio.Runs.StudioRunStatus.JobFailed or Bassia.Studio.Runs.StudioRunStatus.LaunchFailed;
 	var live = Bassia.Studio.Runs.StudioRunStatus.IsLive(status);
 	var mine = User.IsAdmin || (studio?.User ?? workspace?.Record.Owner) == User.Name;
 	var act = User.CanChange && mine && !Busy;
 	var canLand = act && !live && workspace is { IsOpen: true };
 	var canReplay = act && !live && workspace is not null && workspace.Record.Status is WorkspaceStatus.Open or WorkspaceStatus.NeedsReplay && recipe;
-}
 <div class="actions">
 	@if (studio is not null && live)
 	{
 		<ConfirmButton Label="@(studio.StopRequested ? "Stopping…" : "Stop")" Class="danger" Question="Stop the run? What the agent changed so far is kept." Disabled="@(!act || studio.StopRequested)" OnConfirm="StopAsync" />
 	}
 	<ConfirmButton Label="Land" Class="primary" Question="Land the run's workspace?" Disabled="@(!canLand)" OnConfirm="LandAsync" />
-	<ConfirmButton Label="Replay on mainline" Question="Run the same task again on the newest mainline (same change)?" Disabled="@(!canReplay || !RunService.Enabled)" OnConfirm="ReplayAsync" />
+	@if (RunService.Enabled)
+	{
+		<ConfirmButton Label="Replay" Title="Runs the task again on the newest mainline, in a new workspace, for you to review" Question="Run the same task again on the newest mainline (same change)? You land it yourself." Disabled="@(!canReplay)" OnConfirm="() => ReplayAsync(false)" />
+		<ConfirmButton Label="Replay and land" Title="Runs the task again on the newest mainline and lands the result when the agent succeeds" Question="Run the same task again on the newest mainline and land it when the agent succeeds?" Disabled="@(!canReplay)" OnConfirm="() => ReplayAsync(true)" />
+	}
 	@if (workspace is not null)
 	{
 		<a class="btn" href="/workspaces/@Format.Q(workspace.Id)">Workspace</a>
@@ -28,7 +33,7 @@
 </div>
 @if (land is not null)
 {
-	<div class="outcome o-@land.Outcome"><strong>@land.Outcome</strong> @land.Message @if (land.Seq is { } seq) { <a href="/log/@seq">seq @seq</a> }</div>
+	<div class="outcome o-@land.Outcome"><strong>@land.Outcome</strong> @land.Message@(" ")@if (land.Line is { } into) { <a href="/lines/@Format.Q(into)">line @into</a> } else if (land.Seq is { } seq) { <a href="/log/@seq">seq @seq</a> }</div>
 	@if (land.Conflicts.Count > 0) { <ConflictTable Conflicts="land.Conflicts" /> }
 }
 <table class="list facts">
@@ -37,7 +42,8 @@
 	<tr><td>started</td><td>@(started is { } s ? Format.Time(s) : "")</td></tr>
 	@if (finished is { } f) { <tr><td>finished</td><td>@Format.Time(f)</td></tr> }
 	@if (studio?.Execution is { } execution) { <tr><td>job</td><td class="id">@RunService.HostName · @execution</td></tr> }
-	@if ((studio?.Message ?? record?.LastLine) is { } message) { <tr><td>message</td><td>@message</td></tr> }
+	@if ((studio?.Message ?? record?.LastLine) is { Length: > 0 } message) { <tr><td>@(failed ? "why it failed" : "message")</td><td>@message</td></tr> }
+	@if (fate is not null) { <tr><td>its work</td><td>@fate</td></tr> }
 	@if (record?.ExitCode is { } exit) { <tr><td>exit code</td><td>@exit</td></tr> }
 </table>
 <h2>Output @if (live) { <span class="pill">live</span> }</h2>
@@ -45,11 +51,20 @@
 @if (diff is not null)
 {
 	<h2>Changes</h2>
-	<DiffView Diff="diff" Split="false" BaseLink="@($"/runs/{RunId}")" />
+	<DiffView Diff="diff" Split="@(View == "split")" BaseLink="@($"/runs/{RunId}")" />
+}
 }
 
 @code {
 	[Parameter] public string RunId { get; set; } = "";
+
+	[SupplyParameterFromQuery(Name = "view")] public string? View { get; set; }
+
+	private string? shown;
+
+	private string? fate;
+
+	protected override bool LiveUpdates => true;
 
 	private Bassia.Studio.Runs.StudioRun? studio;
 	private RunRecord? record;
@@ -98,11 +113,18 @@
 
 	protected override async Task LoadAsync()
 	{
+		if (shown != RunId)
+		{
+			// Another run in the same page (a replay): nothing of the one before stays.
+			(shown, land, status, workspace, diff) = (RunId, null, "", null, null);
+		}
+
 		studio = RunService.Find(RunId);
 		var view = (await RunService.ListAsync()).FirstOrDefault(item => item.RunId == RunId)
 			?? throw new VersionException($"No run '{RunId}'.");
 		record = view.Record;
 		status = view.Status;
+		fate = view.Fate;
 		task = view.Task ?? "";
 		agent = view.Agent;
 		started = view.Started;
@@ -127,10 +149,10 @@
 		return null;
 	});
 
-	private Task ReplayAsync() => RunAsync(async () =>
+	private Task ReplayAsync(bool andLand) => RunAsync(async () =>
 	{
-		var run = await RunService.StartAsync(new Bassia.Studio.Runs.RunSpec(ReplayOf: workspace!.Id, Land: true), User);
-		Navigation.NavigateTo("/runs/" + run.RunId);
+		var run = await RunService.StartAsync(new Bassia.Studio.Runs.RunSpec(ReplayOf: workspace!.Id, Land: andLand), User);
+		GoTo("/runs/" + run.RunId);
 		return null;
 	}, reload: false);
 

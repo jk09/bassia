@@ -469,6 +469,23 @@ public sealed class StudioTests : IAsyncLifetime
 	}
 
 	[PostgresFact]
+	public async Task AFileChangedInStudioAndInTheFolder_KeepsTheFolders_AndWarnsWhereTheOtherIs()
+	{
+		var clone = temp.Combine("clone");
+		await OkAsync(temp.Path, "clone", "-from", server.Address!, "-path", "clone", "-token", Token);
+		await OkAsync(clone, "workspace", "create", "both");
+		var state = await server.Repo.ResolveWorkspaceAsync("both");
+		await As("wes", StudioRole.Admin).SaveTextAsync(state.Id, "src/hello.txt", "from studio\n", (await LeafAsync(server.Repo, state, "src/hello.txt"))!.Id);
+		var saved = (await server.Repo.ResolveWorkspaceAsync(state.Id)).Head;
+		await File.WriteAllTextAsync(Path.Combine(clone, "workspaces", "both", "src", "hello.txt"), "from the folder\n");
+
+		var status = await OkAsync(clone, "workspace", "status", "both");
+		var warning = Assert.Single(((Tomlyn.Model.TomlArray)status["warnings"]).Cast<string>());
+		Assert.Contains("src/hello.txt", warning);
+		Assert.Contains(saved.Short, warning);
+	}
+
+	[PostgresFact]
 	public async Task Parity_StudioAndCliMakeTheSameChange()
 	{
 		var clone = temp.Combine("clone");

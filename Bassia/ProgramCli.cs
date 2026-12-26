@@ -27,6 +27,7 @@ internal static class ProgramCli
 	public static async Task<int> RunAsync(string[] args)
 	{
 		HumanOutput.Enabled = false;
+		ResultWarnings.Begin();
 		var root = CommandTable.Root;
 		var line = CommandLineNormalizer.Normalize(root, args);
 		var parse = root.Parse(line.Tokens, Parser);
@@ -48,9 +49,14 @@ internal static class ProgramCli
 			}
 
 			var name = unmatched[0];
+			if (IsVersion(name))
+			{
+				return await MainVersionAsync(args);
+			}
+
 			return UsageError(name.ToLowerInvariant(), CommandTable.Replaced.TryGetValue(name, out var replacement)
 				? $"{replacement} Run 'bassia help' for every command."
-				: $"Unknown command '{name.ToLowerInvariant()}'. Run 'bassia help' for every command.");
+				: $"Unknown command '{name.ToLowerInvariant()}'.{Suggestions.ForCommand(name)} Run 'bassia help' for every command.");
 		}
 
 		if (command.IsGroup)
@@ -60,7 +66,7 @@ internal static class ProgramCli
 				? Help.Show(path)
 				: CommandTable.ReplacedSubcommands.TryGetValue($"{command.FullName} {unmatched[0]}", out var gone)
 					? UsageError($"{command.FullName} {unmatched[0].ToLowerInvariant()}", gone)
-				: UsageError(command.FullName, $"'bassia {command.FullName}' has no subcommand '{unmatched[0]}'; it has {string.Join(", ", command.Nested.Select(child => child.Name))}. Run 'bassia help {command.FullName}'.");
+				: UsageError(command.FullName, $"'bassia {command.FullName}' has no subcommand '{unmatched[0]}'; it has {string.Join(", ", command.Nested.Select(child => child.Name))}.{Suggestions.ForSubcommand(command, unmatched[0])} Run 'bassia help {command.FullName}'.");
 		}
 
 		if (helpRequested && command.Name != "help")
@@ -103,7 +109,7 @@ internal static class ProgramCli
 			var unknown = line.UnknownSwitches[0];
 			return Invocation.Usage(command, CommandTable.ReplacedSwitches.TryGetValue(unknown.TrimStart('-'), out var replaced)
 				? $"Unknown switch '{unknown}'. {replaced}"
-				: $"Unknown switch '{unknown}'.");
+				: $"Unknown switch '{unknown}'.{Suggestions.ForSwitch(command, unknown)}");
 		}
 
 		if (rest is { Text.Length: 0 } && command.FindSwitch(rest.Switch) is { } restOption)
@@ -131,6 +137,9 @@ internal static class ProgramCli
 		return null;
 	}
 
+	/// <summary>Where a command run by another one (a job's <c>agent start</c>) leaves its error, besides printing it.</summary>
+	internal static readonly AsyncLocal<System.Runtime.CompilerServices.StrongBox<string?>?> ErrorSink = new();
+
 	private static int Print(string text)
 	{
 		Console.WriteLine(text);
@@ -140,7 +149,9 @@ internal static class ProgramCli
 	/// <summary>The failures a command reports as its TOML error rather than as a crash.</summary>
 	internal static bool IsReportable(Exception ex) =>
 		ex is MonorepoException or Stores.SchemaException or Core.Storage.VersionException or Interop.GitException or Feedback.FeedbackException or IOException
-			or UnauthorizedAccessException or HttpRequestException or TaskCanceledException { InnerException: TimeoutException };
+			or UnauthorizedAccessException or HttpRequestException or TaskCanceledException { InnerException: TimeoutException }
+			// A path that cannot be one (PathNames): the user's input, said in the rule's own words.
+			or ArgumentException { ParamName: null };
 
 	/// <summary>A command line that does not parse: a TOML error on stderr, exit code 2.</summary>
 	internal static int UsageError(string command, string message)
@@ -169,6 +180,17 @@ internal static class ProgramCli
 
 				payload[key] = value;
 			}
+		}
+
+		if (ResultWarnings.All is { Count: > 0 } warnings)
+		{
+			payload["warnings"] = (payload.GetValueOrDefault("warnings") as IEnumerable<string> ?? []).Concat(warnings).ToList();
+			payload[ok ? "message" : "error"] = $"{message} Warning: {string.Join(" ", warnings)}";
+		}
+
+		if (!ok && ErrorSink.Value is { } sink)
+		{
+			sink.Value = message;
 		}
 
 		var text = HumanOutput.Enabled ? HumanOutput.Render(payload) : TomlResult.Serialize(payload);
@@ -208,6 +230,11 @@ internal static class ProgramCli
 
 		return null;
 	}
+
+	/// <summary><c>bassia --version</c>, as every other tool answers it: <c>bassia version</c>.</summary>
+	private static Task<int> MainVersionAsync(string[] args) => RunAsync(args.Select(arg => IsVersion(arg) ? "version" : arg).ToArray());
+
+	private static bool IsVersion(string argument) => argument is "--version" or "-version";
 
 	private static bool IsHelp(string argument) => argument is "-h" or "--help" or "-help" or "help";
 }

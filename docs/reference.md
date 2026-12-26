@@ -23,6 +23,7 @@ be run by hand:
 ```sh
 pwsh scripts/bassia-versions.ps1 check [<version>]           # the .NET SDK the version needs, and what is installed
 pwsh scripts/bassia-versions.ps1 available                   # release tags, newest first
+pwsh scripts/bassia-versions.ps1 install HEAD                # this checkout's version, whatever is tagged
 pwsh scripts/bassia-versions.ps1 install [<version>] [-Configuration Debug] [-SelfContained] [-Prerelease] [-NoUse] [-Force]
 pwsh scripts/bassia-versions.ps1 list                        # installed versions; * marks the default
 pwsh scripts/bassia-versions.ps1 use <version>               # switch the default
@@ -31,7 +32,8 @@ pwsh scripts/bassia-versions.ps1 uninstall <version> | -All
 
 Versions are installed side by side, like nvm does it. `<version>` is a release tag (`v0.2.0` or `0.2.0`), `latest`
 (the default), or a branch or commit, which is installed as `<ref>-<commit>`. A Debug build adds `-debug` to the
-version id. The build runs in a temporary git worktree, so the checkout's own working tree is never touched, and it
+version id. When the release picked by default is older than the checkout, `install` says by how many commits: this
+reference describes the checkout. The build runs in a temporary git worktree (with its submodules), so the checkout's own working tree is never touched, and it
 publishes a framework-dependent build (`-SelfContained` for one that doesn't need an installed .NET runtime). The
 install root is `$BASSIA_HOME`, else `%LOCALAPPDATA%\Bassia` on Windows or `~/.local/share/bassia` elsewhere:
 
@@ -123,7 +125,8 @@ grammar above in front of the library, which is case-sensitive and has no rest-o
 A bare `bassia` prints the full help as TOML, or a short help when a person is at a terminal. `bassia help` explains
 the concepts (`[[concept]]`), the usual `workflow`, how to learn more (`discover`) and lists every command
 (`[[commands]]`: name, summary, usage, `read_only`, `interactive`). `bassia help -all` describes every command in full,
-`bassia help <command> [<subcommand>]` (or `-help` on any command) explains one.
+`bassia help <command> [<subcommand>]` (or `-help` on any command) explains one. A mistyped command, subcommand or
+switch is answered with the closest ones ("Did you mean ...?"), and `bassia --version` is `bassia version`.
 
 ### Results
 
@@ -132,7 +135,8 @@ when it failed, and exit code 2 when the command line itself does not parse (unk
 missing value). A result opens with the comment line `# bassia result`, then `ok`, the `command`, and `message` or
 `error`; commands add their own keys after those, lists come as arrays of tables (`[[workspace]]`, `[[landing]]`,
 `[[conflict]]`, ...), and pictures (tables, patches, output) are multi-line literal strings. Values TOML cannot express
-are absent keys. Add `-human` to any command to print the result as Markdown for a person instead; only the format
+are absent keys. `warnings` lists what a command noticed although it succeeded, such as a file that was also changed
+elsewhere. Add `-human` to any command to print the result as Markdown for a person instead; only the format
 changes.
 
 ```toml
@@ -161,7 +165,7 @@ The commands removed with the component graph (`component`, `graph`, `tag`, `bra
 | --- | --- |
 | Monorepo | `init [-path <dir>] [-postgres <connection>]`, `clone -from <url> [-path <dir>] [-token <t>] [-postgres <connection>]`, `status`, `version`, `help` |
 | Configuration | `config list`, `config get -key <k>`, `config set -key <k> -value <v>`, `config unset -key <k>` |
-| Workspaces | `workspace create <name> [-path <dir>] [-on <workspace>] [-intent <text>] [-context <rules>] [-materialize full\|lazy]`, `workspace clone -from <w> -name <n> [-context <rules>] [-materialize ...]`, `workspace checkout <w> [-materialize ...]`, `workspace context [<w>] [-set\|-add\|-remove <rules>]`, `workspace mount [<w>]`, `workspace unmount [<w>]`, `workspace list [-all [-limit <n>]]`, `workspace conflicts`, `workspace overlaps [-path <p>]`, `workspace show`, `workspace status`, `workspace diff [-patch] [-path <p>]`, `workspace snapshot`, `workspace describe -intent <text>`, `workspace check [-strict -reads <p>,...] [-lease-token <id:token>,...]`, `workspace land [-keep] [-strict -reads ...] [-lease-token ...]`, `workspace sync`, `workspace undo`, `workspace restore -op <op>`, `workspace log [-limit <n>]`, `workspace close [-abandon] [-remove]` |
+| Workspaces | `workspace create <name> [-path <dir>] [-on <workspace>] [-intent <text>] [-context <rules>] [-materialize full\|lazy]`, `workspace clone -from <w> -name <n> [-context <rules>] [-materialize ...]`, `workspace checkout <w> [-materialize ...]`, `workspace context [<w>] [-set\|-add\|-remove <rules>]`, `workspace mount [<w>]`, `workspace unmount [<w>]`, `workspace list [-all [-limit <n>]]`, `workspace conflicts`, `workspace overlaps [-path <p>]`, `workspace show`, `workspace status`, `workspace diff [-patch] [-path <p>]`, `workspace snapshot`, `workspace describe -intent <text>`, `workspace check [-strict -reads <p>,...] [-lease-token <id:token>,...] [-allow-markers]`, `workspace land [-keep] [-strict -reads ...] [-lease-token ...] [-allow-markers]`, `workspace sync`, `workspace undo`, `workspace restore -op <op>`, `workspace revert (-path <p>,... \| -all)`, `workspace log [-limit <n>]`, `workspace close [-abandon] [-remove [-force]]` |
 | Lines | `line create <name> -context <rules> [-intent <text>]`, `line list`, `line show <line>`, `line log <line> [-limit <n>]`, `line deliver <line> [-check] [-lease-token <id:token>,...]`, `line sync <line>`, `line close <line> [-abandon]` |
 | Mainline | `mainline log [-limit <n>] [-path <p>]`, `mainline show [-seq <n>] [-patch]`, `mainline ls [<path>] [-seq <n>]`, `mainline cat <path> [-seq <n>]`, `mainline changed -since <seq> [-prefix <p>]`, `mainline restore -seq <n>` |
 | Leases | `lease list [-prefix <p>]`, `lease acquire <prefix> [-workspace <w>] [-mode exclusive\|intent] [-ttl <s>] [-wait <s>]`, `lease renew -id <id> -token <n>`, `lease release -id <id> -token <n>` |
@@ -182,9 +186,15 @@ workspace's root holds a `.bassia-workspace` marker naming it, which is never sn
   hashed, only chunks the store lacks are uploaded, the trees along changed paths are rebuilt, and the working commit
   is amended on the workspace's own head. Workspaces never contend with each other, however many agents snapshot at
   once.
+- **One folder.** A workspace has one folder at a time. `workspace checkout` in another client moves it there; the first
+  client then warns that edits in its old folder are not recorded, and checking the workspace out there again is refused
+  while it holds any. A command run in a folder the workspace has left is refused. Moving it within one client records the old folder's edits first; the old folder is then no
+  workspace any more. A file changed in the folder and in Studio since they
+  were last in step keeps the folder's version, with a warning that names the operation holding the other one.
 - **Ignore rules.** Version control and build folders (`.git/`, `bin/`, `obj/`, `node_modules/`, caches) are never
   snapshotted unless already tracked; `.bassia.toml`'s `[ignore] paths` adds more. Two paths that differ only by case
-  are refused, because Windows cannot hold both.
+  are refused, because Windows cannot hold both; so are names over 255 bytes and `.git` (and what Windows takes for it). A landing checks this too,
+  wherever its files came from (a folder, Studio, an import, a merge).
 - **Changes.** `workspace status`, `workspace diff` and Studio list each changed path as `added`, `deleted`,
   `modified`, `renamed`, or `mode` - the same content with only the executable bit changed (git's `100755`/`100644`).
   On Windows, which has no executable bit, a file keeps the mode its tree recorded, so imported executables never show
@@ -195,11 +205,17 @@ workspace's root holds a `.bassia-workspace` marker naming it, which is never sn
 - **Sync.** `workspace sync` rebases the working commit onto the newest base: the parent workspace's work while it is
   open, otherwise mainline's head. Untouched paths cost nothing; a path both sides changed follows its conflict policy,
   and what stays unresolved is stored as a conflict and written into the folder with markers
-  (`<<<<<<< workspace` ... `||||||| base` ... `=======` ... `>>>>>>> mainline`). Editing the file resolves it.
+  (`<<<<<<< workspace` ... `||||||| base` ... `=======` ... `>>>>>>> mainline`). Editing the file and removing the marker
+  lines resolves it; while a marker line is left, `status` lists it as a conflict and `land` refuses it (`-allow-markers`
+  for the rare file that is meant to hold such lines).
 - **Undo and restore.** Every operation is in the workspace's log (`workspace log`); `undo` restores the view before
-  the last operation and `restore -op <seq|id>` any earlier one (by its seq, or 4+ characters of its id), each as a new operation, and the folder follows.
+  the last operation that changed the work, passing over moves of the folder, refused landings and run records (again: redoes it) and `restore -op <seq|id>` any earlier one (by its seq, or 4+ characters of its id), each as a new operation, and the folder follows.
+- **Revert.** `workspace revert -path <files or folders>` (or `-all`) puts files of the folder back as last recorded,
+  dropping edits no snapshot holds. It is the way out when a change to a read-only path, or one outside the context-spec,
+  keeps the workspace from being snapshotted; `undo` takes back what is recorded. Not for lazy folders.
 - **Close.** `workspace close [-abandon] [-remove]` ends a workspace; its operations stay recoverable until
-  `gc.retention_days` after it closed.
+  `gc.retention_days` after it closed. `-remove` also deletes its folder: edits in an open workspace are recorded first,
+  and a folder edited after its workspace landed or closed is kept unless `-force` is given.
 
 ## Context-specs: what a workspace contains
 
@@ -340,7 +356,7 @@ monorepo, the landing service in-process) is the only writer of mainline:
 
 Outcomes: `landed` (with the new seq), `would-land` (check), `nothing` (no changes), `needs-replay`, `conflict`
 (the workspace holds unresolved conflicts, which mainline refuses), and `rejected` (stacked on an open workspace,
-or leases missing). A refused landing is recorded on the workspace (`last_land`), which `workspace show` and Studio show.
+or leases missing). `next` names the command that takes a refused landing further. A refused landing is recorded on the workspace (`last_land`), which `workspace show` and Studio show.
 
 `-strict -reads <prefix>,...` also refuses the landing when anything under the declared read set changed since the
 workspace's base - for a coherent rewrite that relied on an API elsewhere. `-keep` keeps the workspace open after it
@@ -478,7 +494,8 @@ line. Every grant carries a monotonically growing **fencing token**: a landing p
 and was granted again is refused, so a stalled agent cannot overwrite its successor. Leases are advisory unless
 `.bassia.toml` lists the prefix under `[leases] required`; then a landing touching it must present a valid exclusive
 lease (`workspace land -lease-token <id>:<token>`). `agent start -lease <prefix>,...` acquires leases for a run, renews
-them while it runs and presents them when it lands.
+them while it runs and presents them when it lands. `lease release` fails, and releases nothing, when the lease is gone
+or the token is not its own.
 
 ## Agentic runs
 
@@ -487,14 +504,15 @@ them while it runs and presents them when it lands.
 created on mainline (or stacked with `-on`, or an existing one with `-workspace`). `-run <command...>` runs any shell
 command instead. Bassia:
 
-1. records the task on the working commit as its **replay recipe** (prompt or command, agent, model) and the prompt
+1. checks that the agent's program is installed, before anything is created;
+2. records the task on the working commit as its **replay recipe** (prompt or command, agent, model) and the prompt
    as its intent;
-2. records the run on the workspace (`running`, host, process) and starts the agent in the workspace's folder with
+3. records the run on the workspace (`running`, host, process) and starts the agent in the workspace's folder with
    `BASSIA_RUN_ID`, `BASSIA_WORKSPACE` and `BASSIA_MONOREPO` set, its output going to `.bassia/runs/<run>.log`;
-3. snapshots the workspace whenever the agent's files settle (`agent.snapshot_quiet`), so a server reconciles it with
+4. snapshots the workspace whenever the agent's files settle (`agent.snapshot_quiet`), so a server reconciles it with
    mainline while the agent works (see "Pre-reconciled landings"); at the end snapshots what the agent changed, stores
    the log with the run, and records how it ended (`succeeded`, `failed`, `stopped`);
-4. with `-land`, lands the workspace when the agent succeeded.
+5. with `-land`, lands the workspace when the agent succeeded.
 
 `-detach` runs it in the background and returns at once; `agent list|show|logs|wait|stop` follow it from any shell. `agent wait` returns once a `-land` run has also landed, because a run is recorded as done before it lands.
 A run whose process is gone without a result shows as `lost`. When the landing reports `needs-replay`,
@@ -513,8 +531,10 @@ message as its intent and the git author as its author. Submodules are skipped a
 per landing in seq order, each with the intent as its message, the agent as its author and `Change-Id:` and
 `Bassia-Seq:` trailers. A line's delivery is written as one git commit per delivered landing (its intent, author and
 change id, and a `Bassia-Line:` trailer), then the delivery commit, which carries `Bassia-Seq:` and whatever else
-mainline's tree holds at that seq (mainline's moves outside the subtree, merges). The last exported seq is kept in the repository's config (`bassia.exportedSeq`), so the next
-export continues from there.
+mainline's tree holds at that seq (mainline's moves outside the subtree, merges). When the branch is the one the repository has checked out, its files follow the export; with uncommitted changes
+there, a branch of that name Bassia did not write, or commits of your own on top of the exported ones or in place of them, nothing is
+exported, so the branch is always mainline and nothing else. The branch's last commit tells its seq, and the next export
+continues from there.
 
 ## Bassia server
 
@@ -719,6 +739,15 @@ server. It talks to the server as a clone does: the version core over the remote
 immutable objects it reads. Switches can also come from `BASSIA_STUDIO_*` environment variables. Pages are rendered on
 the server and then become interactive over a SignalR circuit.
 
+Get the program from this checkout: `dotnet publish Bassia.Studio -c Release -o <folder>` (then `<folder>/bassia-studio`),
+or run it in place. On the server of the local workflow (`bassia-local-cloud.ps1 serve` or `import`):
+
+```sh
+dotnet run --project Bassia.Studio -- -server http://127.0.0.1:8080 -token <what bassia-local-cloud.ps1 server-token prints>
+```
+
+Add `-run-host local` to start agentic runs from it on this machine. `deploy/docker/studio.Dockerfile` is its container image.
+
 Delivered in slices (feature record `bassia-681e8902`):
 
 - **Overview**: open workspaces and the latest landings.
@@ -748,8 +777,9 @@ Delivered in slices (feature record `bassia-681e8902`):
 
 - **Agentic runs**: every run (those started here and those recorded on workspaces by the CLI); **New run** with a
   prompt or a command, in a new workspace (on mainline or stacked) or an existing one, with leases, a context-spec and
-  land-when-done; a run's page streams its **output live** and offers **Stop**, **Land**, **Replay on mainline** (the
-  recorded task again on the newest mainline, same change) and **Discard**.
+  land-when-done; a run's page streams its **output live** and offers **Stop**, **Land**, **Replay** and **Replay
+  and land** (the recorded task again on the newest mainline, same change) and **Discard**. Without a run host nothing
+  offers a run, and Runs says how to turn them on.
 
 Studio changes the monorepo through the same core operations as the command line, so the same edit gives the same
 tree. Until sign-in is configured it acts as one user with one role: `-user <name>` (owner and agent of its changes;
@@ -788,11 +818,15 @@ The images are `deploy/docker/{server,studio,worker}.Dockerfile`; `deploy/docker
 ### Runs from Studio
 
 `-run-host` decides where runs execute: `none` (default; runs are off), `local` (a process per run on Studio's machine:
-`-bassia "<command line that starts bassia>"`, `-runs <folder>`) or `aca` (an Azure Container Apps job execution per run:
+`-bassia "<command line that starts bassia>"`, default `bassia` on the PATH, `-runs <folder>`) or `aca` (an Azure Container Apps job execution per run:
 `-aca-job <job resource id>`, `-aca-image <worker image>`, `-aca-secrets NAME=secret,...`, default
 `BASSIA_JOB_TOKEN=server-token,ANTHROPIC_API_KEY=anthropic-api-key`; Studio signs in to Azure with its managed identity).
 `-public-url` is where jobs reach Studio and `-job-server` where they reach the server, when those differ from Studio's
 own addresses.
+
+`-agent "<command>"` (`BASSIA_STUDIO_AGENT`) is the coding agent runs start, with the prompt appended: each job gets it as
+`BASSIA_AGENT_COMMAND`. Without it a job uses the default of `agent.command`, Claude Code, which must be installed and
+signed in where the runs execute.
 
 With a service token, Studio issues each run a token of the run's user's own (their role, valid for a day, labelled
 `studio run <id>`) and revokes it when the run ends. The job gets it as `BASSIA_JOB_TOKEN` in place of the job's secret,
@@ -814,7 +848,7 @@ where a setting has one, wins over the file. Repository policy is not a setting:
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `user.id` (`BASSIA_USER`) | the login name | Who acts: the agent of operations, the owner of workspaces. |
-| `agent.command` | `claude -p --permission-mode acceptEdits` | The agent a run starts; the prompt is appended as one quoted argument. To let Claude Code also run builds and tests, allow them and keep `-p` last, since `--allowedTools` takes a list that would swallow the prompt: `claude --permission-mode acceptEdits --allowedTools "Bash(dotnet:*)" -p`. |
+| `agent.command` (`BASSIA_AGENT_COMMAND`) | `claude -p --permission-mode acceptEdits` | The agent a run starts; the prompt is appended as one quoted argument. To let Claude Code also run builds and tests, allow them and keep `-p` last, since `--allowedTools` takes a list that would swallow the prompt: `claude --permission-mode acceptEdits --allowedTools "Bash(dotnet:*)" -p`. |
 | `agent.model` | | Passed to the agent as `--model`. |
 | `agent.snapshot_quiet` | `2` | While an agent runs, snapshot its workspace once its files have been quiet this many seconds, so the server reconciles it before it lands; `0` turns it off. |
 | `server.url` | | The server a client talks to (set by `bassia clone`). |
@@ -1227,6 +1261,8 @@ from this checkout (`deploy/docker/{server,studio}.Dockerfile`). The `dev-*` com
 ```sh
 pwsh scripts/bassia-local-cloud.ps1 dev-up       # build, start or update, wait for /healthz, print the URLs, open Studio
                                                  # -NoBuild -NoBrowser -StudioPort 5280 -Port 8180 -BlobPort 10100 -PostgresPort 55433 -Token <t>
+pwsh scripts/bassia-local-cloud.ps1 dev-up -Runs # the same, and Studio starts agentic runs in its container
+                                                 # -Agent <command> for another agent than Claude Code
 pwsh scripts/bassia-local-cloud.ps1 dev-status   # each service up or down; exit 1 when one is down
 pwsh scripts/bassia-local-cloud.ps1 dev-token    # the server's token, for bassia clone -token
 pwsh scripts/bassia-local-cloud.ps1 dev-logs     # the last 200 lines of each service
@@ -1241,6 +1277,9 @@ pwsh scripts/bassia-local-cloud.ps1 dev-down     # stop and keep the data; -Purg
   `bassia`. Studio points at the server with the same token. Azurite, the server and Studio share one network
   namespace, so the SAS URLs the server signs (`http://127.0.0.1:<blob port>/...`) reach Azurite from inside the stack
   and from clients on the host alike.
+- With `-Runs`, Studio's image is `deploy/docker/studio-runs.Dockerfile`: Studio with the `bassia` CLI, git and Claude
+  Code, which needs `ANTHROPIC_API_KEY` in the environment of `dev-up`. With `-Agent` the image has no Claude Code, and the
+  command must exist in it. The choice is remembered; `-Runs:$false` turns runs off.
 - `dev-up` again after a change rebuilds the images and recreates only the containers whose image changed. The
   monorepo is kept. `dev-up` needs Docker with Compose v2; without a running daemon it fails at once and says so. The
   `Dev stack` CI job runs `dev-up`, checks Studio's pages and runs `dev-down -Purge`.

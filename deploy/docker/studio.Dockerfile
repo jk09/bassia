@@ -6,6 +6,8 @@ COPY . .
 RUN dotnet publish Bassia.Studio/Bassia.Studio.csproj -c Release -o /app
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
+# Only studio-runs.Dockerfile installs an agent; declared so that the dev stack can pass it to either.
+ARG AGENT_PACKAGE=none
 WORKDIR /app
 COPY --from=build /app .
 # Every switch can come from BASSIA_STUDIO_* (server, token, run host, sign-in: see docs/reference.md).

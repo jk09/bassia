@@ -8,7 +8,7 @@
 	<a class="@(All ? "" : "on")" href="/workspaces">Open</a>
 	<a class="@(All ? "on" : "")" href="/workspaces?all=true">All</a>
 	<span class="spacer"></span>
-	<a href="/workspaces/new">New workspace</a>
+	@if (User.CanChange) { <a href="/workspaces/new">New workspace</a> }
 </div>
 <ErrorNotice Message="@Error" />
 @if (workspaces.Count == 0 && Error is null)

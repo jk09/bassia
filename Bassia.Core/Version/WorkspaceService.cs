@@ -166,7 +166,7 @@ public sealed class WorkspaceService(Repository repo)
 		{
 			var working = await repo.Objects.ReadCommitAsync(current.Record.Working, ct);
 			var amended = await repo.Objects.WriteAsync(working with { Recipe = recipe, Author = author, Time = repo.Clock() }, ct);
-			return (current.Record with { Working = amended }, "record the task");
+			return (current.Record with { Working = amended }, RecordTask);
 		}, author.Agent, author.Run, ct);
 
 	/// <summary>
@@ -238,13 +238,49 @@ public sealed class WorkspaceService(Repository repo)
 	public async Task<(WorkspaceState State, ObjectId OldTree, ObjectId NewTree)> UndoAsync(string id, string? agent, CancellationToken ct = default)
 	{
 		var current = await repo.ResolveWorkspaceAsync(id, ct);
-		if (current.Operation.Parents.Count == 0)
+		// Operations that changed no work (a checkout elsewhere, a refused landing, a run's record) are not what someone wants back.
+		var last = current;
+		while (last.Operation.Parents.Count > 0)
+		{
+			var before = await repo.WorkspaceAtAsync(last.Operation.Parents[0], ct);
+			if (last.Operation.Description != RecordTask && !SameWork(last.Record, before.Record))
+			{
+				break;
+			}
+
+			last = before;
+		}
+
+		if (last.Operation.Parents.Count == 0)
 		{
 			throw new VersionException($"Workspace '{current.Name}' has nothing to undo: its first operation created it.");
 		}
 
-		return await RestoreAsync(current.Id, current.Operation.Parents[0], agent, $"undo {current.Operation.Description}", ct);
+		if (current.Record.IsLine && !(await repo.WorkspaceAtAsync(last.Operation.Parents[0], ct)).Record.IsLine)
+		{
+			throw new VersionException($"Line '{current.Name}' has nothing to undo: its last change made it a line. Close it with 'bassia line close {current.Name}'.");
+		}
+
+		return await RestoreAsync(current.Id, last.Operation.Parents[0], agent, UndoOf(last.Operation.Description), ct);
 	}
+
+	/// <summary>The operation a run starts with in an existing workspace: it notes the task and changes no file.</summary>
+	public const string RecordTask = "record the task";
+
+	private static bool SameWork(WorkspaceRecord a, WorkspaceRecord b) =>
+		a.Working == b.Working && a.Base == b.Base && a.BaseSeq == b.BaseSeq
+		&& (a.Status == b.Status || WorkspaceStatus.IsOpen(a.Status) && WorkspaceStatus.IsOpen(b.Status)) && a.Name == b.Name && a.Parent == b.Parent
+		&& (a.Context ?? []).SequenceEqual(b.Context ?? [], StringComparer.Ordinal)
+		&& a.Line?.Seq == b.Line?.Seq && a.Line?.DeliveredSeq == b.Line?.DeliveredSeq && a.Line?.Pending.Count == b.Line?.Pending.Count;
+
+	private const string Undid = "undo ";
+	private const string Redid = "redo ";
+
+	/// <summary>What undoing an operation is called: undoing an undo is a redo, and undoing a redo an undo again, however often it goes back and forth.</summary>
+	public static string UndoOf(string description) =>
+		description.StartsWith(Undid, StringComparison.Ordinal) ? Redid + description[Undid.Length..]
+		: description.StartsWith(Redid, StringComparison.Ordinal) ? Undid + description[Redid.Length..]
+		: Undid + description;
 
 	/// <summary>Restores the workspace to what operation <paramref name="op"/> of its own log recorded.</summary>
 	public async Task<(WorkspaceState State, ObjectId OldTree, ObjectId NewTree)> RestoreAsync(string id, ObjectId op, string? agent,
@@ -267,6 +303,12 @@ public sealed class WorkspaceService(Repository repo)
 	public Task<WorkspaceState> CloseAsync(string id, bool abandon, string? agent, CancellationToken ct = default) =>
 		repo.UpdateWorkspaceAsync(id, current =>
 		{
+			if (!current.IsOpen)
+			{
+				// Closed already: how it ended stays what it was.
+				return Task.FromResult<(WorkspaceRecord, string)?>(null);
+			}
+
 			var status = abandon ? WorkspaceStatus.Abandoned : current.Record.Status is WorkspaceStatus.Landed or WorkspaceStatus.Replaced
 				? current.Record.Status
 				: WorkspaceStatus.Closed;
@@ -282,9 +324,16 @@ public sealed class WorkspaceService(Repository repo)
 		repo.UpdateWorkspaceAsync(id, current => Task.FromResult<(WorkspaceRecord, string)?>((current.Record with { Run = run }, description)),
 			run.Agent, run.RunId, ct);
 
-	public Task<WorkspaceState> SetPathAsync(string id, string? path, string? host, CancellationToken ct = default) =>
+	public Task<WorkspaceState> SetPathAsync(string id, string? path, string? host, string? agent = null, CancellationToken ct = default) =>
 		repo.UpdateWorkspaceAsync(id, current => Task.FromResult<(WorkspaceRecord, string)?>(
-			current.Record.Path == path && current.Record.Host == host ? null : (current.Record with { Path = path, Host = host }, "move")), null, null, ct);
+			current.Record.Path == path && current.Record.Host == host ? null : (current.Record with { Path = path, Host = host }, "move")), agent, null, ct);
+
+	/// <summary>Fails when a new workspace cannot be called <paramref name="name"/>: not a name, or held by an open workspace.</summary>
+	public async Task CheckNameAsync(string name, CancellationToken ct = default)
+	{
+		CheckName(name);
+		await CheckFreeAsync(name, ct);
+	}
 
 	/// <summary>Fails early, before anything is written, when an open workspace holds <paramref name="name"/>.</summary>
 	private async Task CheckFreeAsync(string name, CancellationToken ct)
@@ -319,7 +368,9 @@ public sealed class WorkspaceService(Repository repo)
 	{
 		if (string.IsNullOrWhiteSpace(name) || name.Length > 100 || name.Any(c => char.IsControl(c) || c is '/' or '\\' or ':'))
 		{
-			throw new VersionException($"'{name}' is not a valid workspace name (1-100 characters, no slashes or colons).");
+			throw new VersionException(string.IsNullOrWhiteSpace(name)
+				? "A workspace needs a name (1-100 characters, no slashes or colons)."
+				: $"'{name}' is not a valid workspace name (1-100 characters, no slashes or colons).");
 		}
 	}
 }

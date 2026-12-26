@@ -33,13 +33,13 @@
 	./scripts/bassia-local-cloud.ps1 server-status         # also server-stop, server-reset (an empty monorepo again)
 	./scripts/bassia-local-cloud.ps1 dev-up                # the dev stack in containers: Azurite, PostgreSQL, bassia-server and
 	                                                       # Bassia Studio built from this checkout; prints and opens Studio's URL
+	./scripts/bassia-local-cloud.ps1 dev-up -Runs          # the same, and Studio can start agentic runs (-Agent <command>)
 	./scripts/bassia-local-cloud.ps1 dev-status            # also dev-token, dev-logs, dev-down [-Purge]
 #>
 [CmdletBinding()]
 param(
-	[Parameter(Mandatory, Position = 0)]
-	[ValidateSet('check', 'up', 'status', 'env', 'test', 'smoke', 'down', 'serve', 'import', 'server-status', 'server-token', 'server-stop', 'server-reset',
-		'dev-up', 'dev-status', 'dev-token', 'dev-logs', 'dev-down')]
+	[Parameter(Position = 0)]
+	[ArgumentCompleter({ 'help', 'check', 'up', 'status', 'env', 'test', 'smoke', 'down', 'serve', 'import', 'server-status', 'server-token', 'server-stop', 'server-reset', 'dev-up', 'dev-status', 'dev-token', 'dev-logs', 'dev-down' })]
 	[string] $Command,
 
 	# up: how to run the services.
@@ -94,7 +94,13 @@ param(
 	[int] $StudioPort = 5280,
 
 	# dev-up: do not open Studio in the browser (also skipped when $env:CI is set or no display is available).
-	[switch] $NoBrowser
+	[switch] $NoBrowser,
+
+	# dev-up: let Studio start agentic runs, inside its container (a larger image: Studio with bassia, git and the agent).
+	# -Agent is the coding agent's command, the prompt appended as its last argument; without it Claude Code is installed
+	# and used, with $env:ANTHROPIC_API_KEY. Remembered for later runs; -Runs:$false turns runs off again.
+	[switch] $Runs,
+	[string] $Agent
 )
 
 $ErrorActionPreference = 'Stop'
@@ -902,6 +908,27 @@ function Read-Dev {
 	Get-Content -LiteralPath $script:DevFile -Raw | ConvertFrom-Json
 }
 
+function Show-Usage {
+	@(
+		'Usage: bassia-local-cloud.ps1 <command> [switches]'
+		''
+		'The dev stack: bassia-server and Bassia Studio built from this checkout, in containers'
+		'  dev-up [-Runs [-Agent <command>]]   build and start it, print the Studio URL; -Runs lets Studio start agentic runs'
+		'  dev-status | dev-token | dev-logs   its state, its token, its latest log lines'
+		'  dev-down [-Purge]                   stop it; -Purge also deletes its data'
+		''
+		'The local workflow: a server on emulated cloud storage'
+		'  check | up | status | env           what this machine needs; start the emulators; their state and connection strings'
+		'  serve | import -Git <urls>          start bassia-server on them; the same, and import git repositories'
+		'  server-status | server-token        its state and its token'
+		'  server-stop | server-reset          stop it; empty its monorepo'
+		'  smoke | test                        an end-to-end check; the cloud tests'
+		'  down [-Purge]                       stop everything; -Purge also deletes the data'
+		''
+		"Every switch: Get-Help $PSCommandPath -Full"
+	) | ForEach-Object { Write-Host $_ }
+}
+
 function Assert-Compose {
 	if (-not (Test-DockerDaemon)) {
 		throw 'The dev stack runs in Docker, and its daemon does not answer. Start Docker (Docker Desktop on Windows/macOS, the docker service on Linux).'
@@ -915,6 +942,12 @@ function Invoke-Compose($dev, [string[]] $arguments) {
 	$vars = [ordered]@{
 		BASSIA_DEV_TOKEN = $dev.Token; BASSIA_DEV_STUDIO_PORT = "$($dev.StudioPort)"; BASSIA_DEV_SERVER_PORT = "$($dev.ServerPort)"
 		BASSIA_DEV_BLOB_PORT = "$($dev.BlobPort)"; BASSIA_DEV_POSTGRES_PORT = "$($dev.PostgresPort)"
+	}
+	if ($dev.PSObject.Properties['Runs'] -and $dev.Runs) {
+		$vars.BASSIA_DEV_STUDIO_DOCKERFILE = 'deploy/docker/studio-runs.Dockerfile'
+		$vars.BASSIA_DEV_RUN_HOST = 'local'
+		$vars.BASSIA_DEV_AGENT = $dev.Agent
+		$vars.BASSIA_DEV_AGENT_PACKAGE = $dev.Agent ? 'none' : '@anthropic-ai/claude-code'
 	}
 	$saved = @{}
 	foreach ($name in $vars.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $vars[$name]) }
@@ -962,6 +995,8 @@ function Invoke-DevUp {
 		ServerPort = & $pick 'Port' $Port 8180 ($dev ? $dev.ServerPort : $null)
 		BlobPort = & $pick 'BlobPort' $BlobPort 10100 ($dev ? $dev.BlobPort : $null)
 		PostgresPort = & $pick 'PostgresPort' $PostgresPort 55433 ($dev ? $dev.PostgresPort : $null)
+		Runs = if ($script:Bound.ContainsKey('Runs')) { [bool] $Runs } else { $script:Bound.ContainsKey('Agent') -or [bool] ($dev -and $dev.PSObject.Properties['Runs'] -and $dev.Runs) }
+		Agent = if ($script:Bound.ContainsKey('Agent')) { $Agent } elseif ($dev -and $dev.PSObject.Properties['Agent']) { $dev.Agent } else { '' }
 	}
 
 	# A port held by something other than this stack fails here, naming the switch, rather than in docker.
@@ -994,6 +1029,11 @@ function Invoke-DevUp {
 
 	Write-Host 'Up: Azurite, PostgreSQL, bassia-server and Bassia Studio (dev-status, dev-logs, dev-down [-Purge]).'
 	$url = Show-DevUrls $dev
+	if ($dev.Runs) {
+		Write-Host "Agentic runs:   on, in Studio's container, with $($dev.Agent ? "'$($dev.Agent)'" : 'Claude Code')"
+		if (-not $dev.Agent -and -not $env:ANTHROPIC_API_KEY) { Write-Host '                Claude Code needs a key: set $env:ANTHROPIC_API_KEY and run dev-up again.' }
+	}
+	else { Write-Host 'Agentic runs:   off; dev-up -Runs lets Studio start them (-Agent <command> for another agent than Claude Code)' }
 	Open-Browser $url
 }
 
@@ -1029,28 +1069,38 @@ function Invoke-DevDown {
 
 $script:Bound = $PSBoundParameters
 
-switch ($Command) {
-	'check' { Invoke-Check }
-	'up' { Invoke-Up }
-	'status' { Invoke-Status }
-	'env' { $state = Read-State; if (-not $state) { throw 'Not set up. Run: ./scripts/bassia-local-cloud.ps1 up' }; Show-Env $state }
-	'test' { Invoke-Test }
-	'smoke' { Invoke-Smoke }
-	'down' { $srv = Read-Server; if ($srv) { Stop-Server $srv }; if ($Purge) { Remove-Item -LiteralPath $script:ServerFile -Force -ErrorAction SilentlyContinue }; Invoke-Down }
-	'serve' { $null = Invoke-Serve }
-	'import' { Invoke-Import }
-	'server-status' { Invoke-ServerStatus }
-	'server-token' {
-		$srv = Read-Server
-		$token = $srv ? (Get-ServerToken $srv) : $null
-		if (-not $token) { throw 'No token yet: start the server first with serve.' }
-		$token
+try {
+	switch ($Command) {
+		{ $_ -in '', 'help' } { Show-Usage; exit ($Command ? 0 : 2) }
+		'check' { Invoke-Check }
+		'up' { Invoke-Up }
+		'status' { Invoke-Status }
+		'env' { $state = Read-State; if (-not $state) { throw 'Not set up. Run: ./scripts/bassia-local-cloud.ps1 up' }; Show-Env $state }
+		'test' { Invoke-Test }
+		'smoke' { Invoke-Smoke }
+		'down' { $srv = Read-Server; if ($srv) { Stop-Server $srv }; if ($Purge) { Remove-Item -LiteralPath $script:ServerFile -Force -ErrorAction SilentlyContinue }; Invoke-Down }
+		'serve' { $null = Invoke-Serve }
+		'import' { Invoke-Import }
+		'server-status' { Invoke-ServerStatus }
+		'server-token' {
+			$srv = Read-Server
+			$token = $srv ? (Get-ServerToken $srv) : $null
+			if (-not $token) { throw 'No token yet: start the server first with serve.' }
+			$token
+		}
+		'server-stop' { $srv = Read-Server; if ($srv) { Stop-Server $srv } else { Write-Host 'No server set up.' } }
+		'server-reset' { Invoke-ServerReset }
+		'dev-up' { Invoke-DevUp }
+		'dev-status' { Invoke-DevStatus }
+		'dev-token' { $dev = Read-Dev; if (-not $dev) { throw 'The dev stack is not set up. Run: ./scripts/bassia-local-cloud.ps1 dev-up' }; $dev.Token }
+		'dev-logs' { $dev = Read-Dev; if (-not $dev) { throw 'The dev stack is not set up.' }; Assert-Compose; Invoke-Compose $dev @('logs', '--tail', '200') }
+		'dev-down' { Invoke-DevDown }
+		default { [Console]::Error.WriteLine("bassia-local-cloud: unknown command '$Command'."); Show-Usage; exit 2 }
 	}
-	'server-stop' { $srv = Read-Server; if ($srv) { Stop-Server $srv } else { Write-Host 'No server set up.' } }
-	'server-reset' { Invoke-ServerReset }
-	'dev-up' { Invoke-DevUp }
-	'dev-status' { Invoke-DevStatus }
-	'dev-token' { $dev = Read-Dev; if (-not $dev) { throw 'The dev stack is not set up. Run: ./scripts/bassia-local-cloud.ps1 dev-up' }; $dev.Token }
-	'dev-logs' { $dev = Read-Dev; if (-not $dev) { throw 'The dev stack is not set up.' }; Assert-Compose; Invoke-Compose $dev @('logs', '--tail', '200') }
-	'dev-down' { Invoke-DevDown }
+}
+catch {
+	# A failure says what went wrong, not where in this script (-Verbose adds that).
+	[Console]::Error.WriteLine("bassia-local-cloud: $($_.Exception.Message)")
+	Write-Verbose $_.ScriptStackTrace
+	exit 1
 }

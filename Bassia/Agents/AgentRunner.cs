@@ -58,6 +58,19 @@ internal sealed class AgentRunner(Monorepo monorepo)
 		return (FirstWord(configured), line);
 	}
 
+	/// <summary>
+	/// Fails before anything is created when a task (a prompt) would go to an agent that is not installed here. A command
+	/// given with -run is taken as it is.
+	/// </summary>
+	public void CheckAgent(AgentRunOptions options)
+	{
+		if (options.Command is null && ShellCommand.MissingProgram(monorepo.Config.Get("agent.command")) is { } missing)
+		{
+			throw new MonorepoException($"The agent '{missing}' was not found on this machine. Install it, or name another agent: " +
+				"'bassia config set agent.command \"<command>\"' (the task is added as its last argument), or set BASSIA_AGENT_COMMAND; runs started in Bassia Studio use Studio's -agent.");
+		}
+	}
+
 	/// <summary>The workspace a run works in: the one named, or a new one on mainline (or stacked with <c>On</c>).</summary>
 	public async Task<WorkspaceState> PrepareWorkspaceAsync(AgentRunOptions options, string runId, CancellationToken ct = default)
 	{
@@ -78,6 +91,8 @@ internal sealed class AgentRunner(Monorepo monorepo)
 			{
 				// A lazy folder must be projected while the agent works in it.
 				await monorepo.Workspaces.MountAsync(existing, ct);
+				// What a person edited before the run is theirs: undoing the run must not take it along.
+				existing = (await monorepo.Workspaces.SnapshotAsync(existing, null, ct)).Workspace;
 			}
 
 			if (options.Context is { } rules)
@@ -106,6 +121,7 @@ internal sealed class AgentRunner(Monorepo monorepo)
 	/// <summary>Runs the agent in the foreground (or as the background half of a detached run) and records the result.</summary>
 	public async Task<AgentRunResult> RunAsync(AgentRunOptions options, Action<string>? output, CancellationToken ct = default)
 	{
+		CheckAgent(options);
 		var runId = options.RunId ?? NewRunId();
 		var workspace = await PrepareWorkspaceAsync(options, runId, ct);
 		var local = monorepo.Workspaces.Local(workspace) ?? throw new MonorepoException($"Workspace '{workspace.Name}' has no folder on this machine.");
@@ -192,10 +208,11 @@ internal sealed class AgentRunner(Monorepo monorepo)
 		{
 			snapshot = await monorepo.Workspaces.SnapshotAsync(current, runId, CancellationToken.None);
 		}
-		catch (ContextBoundaryException ex)
+		catch (Exception ex) when (ex is VersionException or IOException)
 		{
-			// The agent changed paths outside the workspace's context: the run fails and nothing of its last edits is taken.
-			refused = "bassia: " + ex.Message;
+			// The agent changed paths outside the workspace's context, or made names that cannot be recorded: the run fails and
+			// says why, and nothing of its last edits is taken.
+			refused = $"bassia: {ex.Message} What the agent wrote is left in '{local.Root}' on {Environment.MachineName}.";
 			await File.AppendAllTextAsync(log, refused + Environment.NewLine, CancellationToken.None);
 			output?.Invoke(refused);
 			snapshot = new SnapshotResult(current, [], 0, true);
@@ -210,7 +227,7 @@ internal sealed class AgentRunner(Monorepo monorepo)
 		if (options.Land && status == RunStatus.Succeeded)
 		{
 			land = await monorepo.Workspaces.LandAsync(recorded, new LandRequest(workspace.Id, Keep: options.Keep, Agent: agent,
-				Leases: leases.Select(lease => new LeaseToken(lease.Id, lease.Token)).ToList()), CancellationToken.None);
+				Leases: leases.Select(lease => new LeaseToken(lease.Id, lease.Token)).ToList()), ct: CancellationToken.None);
 			recorded = (await monorepo.Repo.FindWorkspaceAsync(workspace.Id, CancellationToken.None))!;
 		}
 
@@ -222,7 +239,7 @@ internal sealed class AgentRunner(Monorepo monorepo)
 		File.Delete(StopFile(runId));
 		if (reporter is not null)
 		{
-			await reporter.FinishAsync(workspace.Id, status, land?.Message);
+			await reporter.FinishAsync(workspace.Id, status, land?.Message ?? refused);
 		}
 
 		return new AgentRunResult(runId, recorded, run, snapshot.Changes, land, log);
@@ -301,6 +318,7 @@ internal sealed class AgentRunner(Monorepo monorepo)
 	/// <summary>Starts the run as a background bassia process; returns once it has recorded the run on its workspace.</summary>
 	public async Task<(string RunId, WorkspaceState Workspace)> StartDetachedAsync(AgentRunOptions options, IReadOnlyList<string> arguments, CancellationToken ct = default)
 	{
+		CheckAgent(options);
 		var runId = NewRunId();
 		var workspace = await PrepareWorkspaceAsync(options, runId, ct);
 		Directory.CreateDirectory(monorepo.RunsDir);

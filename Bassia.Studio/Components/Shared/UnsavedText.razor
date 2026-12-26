@@ -1,0 +1,28 @@
+@inject IJSRuntime Script
+@* Asks before the page is left (a link, Back, closing the tab) while it holds text that is not saved. *@
+<NavigationLock ConfirmExternalNavigation="@When()" OnBeforeInternalNavigation="ConfirmAsync" />
+
+@code {
+	/// <summary>Whether there is unsaved text: asked when the page is left, so text saved a moment ago does not count.</summary>
+	[Parameter, EditorRequired] public Func<bool> When { get; set; } = () => false;
+
+	/// <summary>The text is given up: the page drops it.</summary>
+	[Parameter] public EventCallback OnLeave { get; set; }
+
+	private async Task ConfirmAsync(LocationChangingContext context)
+	{
+		if (!When())
+		{
+			return;
+		}
+
+		if (await Script.InvokeAsync<bool>("confirm", "Your text is not saved. Leave and lose it?"))
+		{
+			await OnLeave.InvokeAsync();
+		}
+		else
+		{
+			context.PreventNavigation();
+		}
+	}
+}

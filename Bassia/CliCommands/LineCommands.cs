@@ -79,7 +79,7 @@ internal static class LineCommands
 			["table"] = Table(["LINE SEQ", "COMMIT", "CHANGE", "TIME", "AUTHOR", "PATHS", "DELIVERED", "INTENT"], log.Select(entry => (IReadOnlyList<string>)
 			[
 				entry.LineSeq.ToString(), entry.Commit.Short, entry.Landed.ChangeId.Short, Time(entry.Landed.Time), entry.Landed.Author.ToString(),
-				entry.Paths.Count.ToString(), entry.Delivered ? "yes" : "no", Short(entry.Landed.Intent, 50)
+				entry.Paths.Count.ToString(), entry.Delivered ? "yes" : "no", Short(string.IsNullOrWhiteSpace(entry.Landed.Intent) ? "(no intent)" : entry.Landed.Intent, 50)
 			])),
 			["landing"] = log.Select(entry => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
 			{

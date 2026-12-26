@@ -23,7 +23,7 @@
 		{
 			<ConflictTable Conflicts="row.Conflicts" />
 		}
-		<p class="muted">@Next(row.Outcome) @if (runs.TryGetValue(row.Workspace, out var run)) { <a href="/runs/@run">Open its run to replay it.</a> }</p>
+		<p class="muted">@Next(row, runs.ContainsKey(row.Workspace)) @if (runs.TryGetValue(row.Workspace, out var run)) { <a href="/runs/@run">Open its run to replay it.</a> }</p>
 	</section>
 }
 <h2>Overlapping open workspaces</h2>
@@ -86,10 +86,14 @@ else
 		runs = open.Where(state => state.Record.Run is not null).ToDictionary(state => state.Id, state => state.Record.Run!.RunId);
 	}
 
-	private static string Next(string outcome) => outcome switch
+	private static string Next(WorkspaceReconciliation row, bool hasRun) => row.Outcome switch
 	{
-		LandOutcome.NeedsReplay => "Replay the task on the new mainline (agentic runs), or sync the workspace and resolve the paths by hand.",
-		LandOutcome.Conflict => "The workspace stores conflicts: open it and keep a side or write the merged text, then land.",
+		LandOutcome.NeedsReplay => hasRun
+			? "Replay the task on the new mainline, or sync the workspace and resolve the paths by hand."
+			: "Open the workspace and sync it: what the policy cannot merge is stored as conflicts to resolve there.",
+		LandOutcome.Conflict => row.Conflicts.Any(conflict => conflict.Case == "unresolved")
+			? "The workspace stores conflicts: open it and keep a side or write the merged text, then land."
+			: "Open the workspace and sync it: that stores the conflicts, to resolve there.",
 		_ => "Open the workspace for the reason; stacked workspaces land after the one they are stacked on."
 	};
 }

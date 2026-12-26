@@ -54,7 +54,7 @@
 							<td>@Format.Time(version.Landing.Commit.Time)</td>
 							<td>@version.Landing.Commit.Author</td>
 							<td>@(version.Leaf is { } leaf ? Format.Size(leaf.Size) : "deleted")</td>
-							<td>@Format.FirstLine(version.Landing.Commit.Intent, 70)</td>
+							<td>@Format.FirstLine(version.Landing.Title, 70)</td>
 						</tr>
 					}
 				</table>
@@ -78,7 +78,7 @@
 
 	[SupplyParameterFromQuery(Name = "tab")] public string? Tab { get; set; }
 
-	private string Path => PathNames.Normalize(PathQuery ?? "");
+	private string Path => Format.Path(PathQuery);
 
 	private bool History => Tab == "history";
 

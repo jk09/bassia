@@ -71,9 +71,17 @@ table.split tr.insert td.new, table.split tr.replace td.new { background: var(--
 table.split tr.fold td { background: var(--hunk); color: var(--muted); text-align: center; }
 #blazor-error-ui { display: none; position: fixed; bottom: 0; left: 0; right: 0; padding: 8px 16px; background: var(--del); color: var(--del-text); }
 @media (max-width: 800px) {
-	.studio { grid-template-columns: 1fr; }
-	.sidebar { display: none; }
-	.panes { grid-template-columns: 1fr; }
+	.studio { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; }
+	.toolbar { grid-column: 1; flex-wrap: wrap; padding: 8px 12px; gap: 4px 12px; }
+	.sidebar { flex-direction: row; flex-wrap: wrap; padding: 4px 6px; border-right: 0; border-bottom: 1px solid var(--line); }
+	.sidebar .group { display: none; }
+	.sidebar a { padding: 6px 10px; border-radius: 6px; }
+	.content { padding: 14px 12px; }
+	.panes { grid-template-columns: minmax(0, 1fr); }
+	.panes .pane.tree:only-child { grid-column: 1; }
+	table.list { display: block; overflow-x: auto; }
+	table.list td { min-width: 60px; }
+	.form.compact { flex-wrap: wrap; }
 }
 h1:focus { outline: none; }
 pre, table.split td { tab-size: 4; }
@@ -99,6 +107,7 @@ input, select, textarea { font: inherit; font-size: 13px; color: var(--text); ba
 textarea.editor, textarea.intent { width: 100%; font-family: var(--mono); font-size: 12.5px; tab-size: 4; }
 section.conflict { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; display: flex; flex-direction: column; gap: 8px; }
 section.conflict > div, section.conflict > button { align-self: flex-start; }
+label.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
 .count { font-size: 12px; padding: 1px 7px; border-radius: 9px; background: var(--del); color: var(--del-text); }
 .st-needs-replay, .st-conflict, .st-rejected { background: var(--del); color: var(--del-text); }
 .st-landed, .st-would-land { background: var(--add); color: var(--add-text); }
@@ -119,3 +128,5 @@ pre.output { max-height: 480px; overflow: auto; }
 .overlap-write { background: var(--hunk); color: var(--accent); }
 .overlap-read { color: var(--muted); border: 1px dashed var(--line); }
 .overlaps .small { font-size: 0.8em; color: var(--muted); }
+
+form.inline { display: inline; }

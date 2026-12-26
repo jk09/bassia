@@ -31,7 +31,7 @@ internal static class Program
 		The server migrates its schema on start under a lock; -migrate verify makes it only check and refuse an outdated one.
 		The state (heads, path index, leases) lives in PostgreSQL; -data holds the signing key and the local-disk blobs.
 		The server is a Web API under /api/v1 (Bassia Studio is its web UI). It needs a bearer token: -token, or without it
-		one generated into <data>/token, or a per-user token (bassia-server token issue; then 'bassia server token' as an admin). -no-auth serves everyone. -cors-origin lets browser apps on those origins call it.
+		one generated into <data>/token, or a per-user token (bassia-server token issue; then 'bassia token issue' as an admin). -no-auth serves everyone. -cors-origin lets browser apps on those origins call it.
 		Switches may also come from BASSIA_SERVER_<NAME> environment variables (BASSIA_SERVER_DATA, BASSIA_SERVER_TOKEN, ...).
 		""";
 
@@ -58,6 +58,7 @@ internal static class Program
 			}
 
 			var options = ServerOptions.Parse(rest);
+			await CheckSchemaAsync(options.Postgres);
 			await using var server = new ServerApp(options);
 			switch (command)
 			{
@@ -112,15 +113,43 @@ internal static class Program
 					return 2;
 			}
 		}
+		catch (IOException ex) when (ex.InnerException is Microsoft.AspNetCore.Connections.AddressInUseException)
+		{
+			Console.Error.WriteLine($"bassia-server: {ex.Message.TrimEnd('.')}. Stop the program that listens there, or choose another address with -url.");
+			return 1;
+		}
 		catch (ArgumentException ex)
 		{
 			Console.Error.WriteLine($"bassia-server: {ex.Message}\n{Usage}");
 			return 2;
 		}
+		catch (Exception ex) when (ex is Npgsql.NpgsqlException || ex.InnerException is Npgsql.NpgsqlException)
+		{
+			Console.Error.WriteLine($"bassia-server: cannot use the PostgreSQL given with -postgres: {(ex as Npgsql.NpgsqlException ?? ex.InnerException!).Message}");
+			return 1;
+		}
+		catch (Bassia.Core.Storage.MissingObjectException ex)
+		{
+			Console.Error.WriteLine($"bassia-server: {ex.Message.TrimEnd('.')}: the blobs in -data (or the bucket) are not the ones this database describes. Give the data folder the database was used with, or an empty database.");
+			return 1;
+		}
 		catch (SchemaException ex)
 		{
 			Console.Error.WriteLine($"bassia-server: {ex.Message}");
 			return 1;
+		}
+	}
+
+	/// <summary>Fails when the connection string's Search Path names no schema that exists: its tables could go nowhere.</summary>
+	private static async Task CheckSchemaAsync(string connection)
+	{
+		await using var probe = new Npgsql.NpgsqlConnection(connection);
+		await probe.OpenAsync();
+		await using var current = new Npgsql.NpgsqlCommand("SELECT current_schema()", probe);
+		if (await current.ExecuteScalarAsync() is not string)
+		{
+			var path = new Npgsql.NpgsqlConnectionStringBuilder(connection).SearchPath;
+			throw new SchemaException($"the schema '{path}' in the connection string's Search Path does not exist. Create it (CREATE SCHEMA {path}) or leave Search Path out.");
 		}
 	}
 
