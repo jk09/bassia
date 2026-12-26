@@ -110,6 +110,46 @@ public sealed class GitImportScenarios(ITestOutputHelper output) : ScenarioTest(
 	}
 
 	[ScenarioFact(Needs.Git)]
+	public async Task AFolderInsideALinesSubtree_IsRefusedBeforeAnythingLands_AndAFreePrefixWorks()
+	{
+		var alice = await CloneAsync();
+		var a = await MakeRepositoryAsync("a", commits: 3);
+		var b = await MakeRepositoryAsync("b", commits: 3);
+		await alice.OkAsync("line", "create", "okline", "-context", "ok/,~*");
+		var before = await alice.MainSeqAsync();
+
+		var refused = await alice.FailAsync("import", "-git", $"{a.Path},{b.Path}", "-prefix", "fresh8,ok/two", "-history");
+		Assert.Contains("okline", refused.Str("error"));
+		Assert.Equal(before, await alice.MainSeqAsync());
+		await alice.FailAsync("mainline", "ls", "fresh8");
+		Assert.Empty((await alice.OkAsync("workspace", "list")).Tables("workspace").Where(workspace => workspace.Str("name").StartsWith("import-")));
+
+		// Nothing was left behind: the same first folder is still free.
+		await alice.OkAsync("import", "-git", $"{a.Path},{b.Path}", "-prefix", "fresh8,free/two", "-history");
+		Assert.Equal(before + 6, await alice.MainSeqAsync());
+		Assert.Equal(await GitBlobs.OfCommitAsync(a), await MainlineFilesAsync(alice, "fresh8"));
+		Assert.Equal(await GitBlobs.OfCommitAsync(b), await MainlineFilesAsync(alice, "free/two"));
+	}
+
+	[ScenarioFact(Needs.Git)]
+	public async Task AnOldCommitWithAFileALineOwns_IsRefusedBeforeAnythingLands_AndABaselineWithoutItWorks()
+	{
+		var alice = await CloneAsync();
+		var repo = await MakeRepositoryAsync("svc", commits: 1);
+		await repo.CommitAsync("add a proto", new Dictionary<string, string?> { ["rpc/svc.proto"] = "message A {}\n" });
+		await repo.CommitAsync("drop the proto", new Dictionary<string, string?> { ["rpc/svc.proto"] = null });
+		await alice.OkAsync("line", "create", "protos", "-context", "**/*.proto,~*");
+		var before = await alice.MainSeqAsync();
+
+		Assert.Contains("protos", (await alice.FailAsync("import", "-git", repo.Path, "-history")).Str("error"));
+		Assert.Equal(before, await alice.MainSeqAsync());
+
+		// The line owns no file of the newest commit, so the baseline is free to land.
+		await alice.OkAsync("import", "-git", repo.Path);
+		Assert.Equal(before + 1, await alice.MainSeqAsync());
+	}
+
+	[ScenarioFact(Needs.Git)]
 	public async Task ImportedCode_IsWorkedOnLikeAnyOther()
 	{
 		var alice = await CloneAsync();

@@ -525,7 +525,9 @@ change id, and marks the old workspace `replaced`. Text is never merged behind a
 `-prefix <folder>,...`). Without `-history` each repository becomes one baseline commit of its default branch; with
 `-history` its first-parent history (at most `-limit` commits) is imported, the repositories' commits interleaved by
 commit time. Every imported commit lands through the normal landing path, from an import workspace, with the git
-message as its intent and the git author as its author. Submodules are skipped and listed.
+message as its intent and the git author as its author. Submodules are skipped and listed. An import is refused before
+its first landing when a folder exists already, a name cannot be held by every machine, or an open line owns one of the
+paths; the message says which, and nothing is imported.
 
 `bassia export -git <dir> [-branch main]` writes mainline into a git repository with `git fast-import`, one git commit
 per landing in seq order, each with the intent as its message, the agent as its author and `Change-Id:` and

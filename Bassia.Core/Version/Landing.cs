@@ -673,25 +673,9 @@ public sealed class LandingService : ILanding, ILineDelivery
 	}
 
 	/// <summary>The touched paths that an open line other than <paramref name="record"/> owns: mainline refuses them from anyone but that line.</summary>
-	private async Task<List<PathConflict>> OwnedByLinesAsync(WorkspaceRecord record, IReadOnlyList<string> paths, CancellationToken ct)
-	{
-		var lines = (await Lines.ListAsync(ct)).Where(line => line.Id != record.Id).ToList();
-		var owned = new List<PathConflict>();
-		if (lines.Count == 0)
-		{
-			return owned;
-		}
-
-		foreach (var path in paths)
-		{
-			if (LineService.OwnerOf(lines, path) is { } owner)
-			{
-				owned.Add(new PathConflict(path, "line", "owned", $"owned by line '{owner.Name}': land it through a workspace on the line (-on {owner.Name})"));
-			}
-		}
-
-		return owned;
-	}
+	private async Task<List<PathConflict>> OwnedByLinesAsync(WorkspaceRecord record, IReadOnlyList<string> paths, CancellationToken ct) =>
+		(await Lines.OwnedAsync(paths, record.Id, ct)).Select(owned => new PathConflict(owned.Path, "line", "owned",
+			$"owned by line '{owned.Line.Name}': land it through a workspace on the line (-on {owned.Line.Name})")).ToList();
 
 	private static string NamesMessage(WorkspaceRecord record, IReadOnlyList<PathConflict> names) =>
 		$"Workspace '{record.Name}' adds {names.Count} path(s) that not every machine can hold: {TreeNames.Describe(names)}. Rename them and land again.";
