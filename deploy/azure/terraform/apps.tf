@@ -30,7 +30,7 @@ resource "azurerm_container_app" "server" {
     identity            = azurerm_user_assigned_identity.server.id
   }
 
-  # Clients (the CLI on laptops, Studio, run jobs) reach the server over HTTPS with the token.
+  # Clients (the CLI on laptops, Studio, run jobs) reach the server over HTTPS, each with a token.
   ingress {
     external_enabled = true
     target_port      = 8080
@@ -151,6 +151,7 @@ resource "azurerm_container_app_job" "runs" {
         name  = "BASSIA_JOB_SERVER"
         value = local.server_url
       }
+      # Only for executions started by hand: Studio gives each run a token of its user's own instead.
       env {
         name        = "BASSIA_JOB_TOKEN"
         secret_name = "server-token"
@@ -192,8 +193,8 @@ resource "azurerm_container_app" "studio" {
   }
 
   secret {
-    name                = "server-token"
-    key_vault_secret_id = azurerm_key_vault_secret.server_token.versionless_id
+    name                = "studio-token"
+    key_vault_secret_id = azurerm_key_vault_secret.studio_token.versionless_id
     identity            = azurerm_user_assigned_identity.studio.id
   }
 
@@ -233,7 +234,7 @@ resource "azurerm_container_app" "studio" {
       }
       env {
         name        = "BASSIA_STUDIO_TOKEN"
-        secret_name = "server-token"
+        secret_name = "studio-token"
       }
       env {
         name  = "BASSIA_STUDIO_LABEL"
