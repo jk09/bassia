@@ -3,6 +3,8 @@ namespace Bassia.Core.PropertyTests;
 using Bassia.Core.Model;
 using Bassia.Core.Storage;
 using Bassia.Core.Text;
+using Bassia.Core.Version;
+using Bassia.Core.Workspaces;
 
 /// <summary>A path as a user or caller may write it: valid or not, with either separator and stray slashes.</summary>
 public sealed record RawPath(string Value)
@@ -24,6 +26,12 @@ public sealed record RecordedPath(string Value)
 
 /// <summary>A new name and the names of its folder, with twins, reserved names and names around the length limit.</summary>
 public sealed record FolderNames(string Name, string[] Names);
+
+/// <summary>The path of a file or folder below the root.</summary>
+public sealed record LinePath(string Value)
+{
+	public override string ToString() => Value;
+}
 
 /// <summary>A lease prefix: from a small pool, so prefixes nest, repeat and overlap often.</summary>
 public sealed record LeasePrefix(string Value)
@@ -77,6 +85,20 @@ public sealed class Generators
 			from others in Gen.ArrayOf(name)
 			select new FolderNames(one, others));
 	}
+
+	/// <summary>Names that the rules of <see cref="OpenLine"/> match often, <c>.bassia.toml</c> among them.</summary>
+	public static Arbitrary<LinePath> LinePath() =>
+		Arb.From(
+			from count in Gen.Choose(1, 3)
+			from names in Gen.ArrayOf(Gen.Elements("api", "web", "libs", "a.cs", "b.proto", ".bassia.toml"), count)
+			select new LinePath(string.Join('/', names)));
+
+	/// <summary>Lines over folders, globs, exclusions and read-only parts; they may overlap, which the rule must bear.</summary>
+	public static Arbitrary<OpenLine> OpenLine() =>
+		Arb.From(
+			from name in Gen.Elements("team", "protos", "x")
+			from rules in Gen.NonEmptyListOf(Gen.Elements("api/", "api", "web/libs/", "libs/*.cs", "**/*.proto", "**", "!api/web/", "~libs/", "~*", ".bassia.toml"))
+			select new OpenLine(name, new ContextSpec(rules)));
 
 	private static readonly string[] MarkerLines =
 	[

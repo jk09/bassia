@@ -44,7 +44,7 @@ findings, fix the causes with tests, rebuild, and run it again on the result.
   such names already can be repaired. Studio refuses them at save, with the names Bassia never records (`IRecordedPaths`,
   contracts RP-1 to RP-8).
 - Left as minor: importing several repositories still stops half-way when an open line owns one of the target folders; the
-  message names the line.
+  message names the line. Closed by [bassia-5497c6b3](../bassia-5497c6b3/SPEC.md).
 - Names only Windows or macOS refuse (`con.txt`, `a:b.txt`, two Unicode forms of one name) still land: refusing them would
   shut out repositories used on Linux alone, and no Windows client was available to see what happens. Open for the maintainer.
 - `workspace revert` is new: before it, an edit to a read-only path blocked every command, `undo` included.

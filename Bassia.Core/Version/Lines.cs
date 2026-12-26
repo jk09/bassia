@@ -267,6 +267,13 @@ public sealed class LineService(Repository repo)
 		}
 	}
 
+	/// <summary>Those of <paramref name="paths"/> that an open line other than <paramref name="except"/> (an id) owns: mainline takes them only from that line.</summary>
+	public async Task<IReadOnlyList<OwnedPath>> OwnedAsync(IReadOnlyCollection<string> paths, string? except = null, CancellationToken ct = default)
+	{
+		var lines = (await ListAsync(ct)).Where(line => line.Id != except).Select(line => new OpenLine(line.Name, ContextSpec.Of(line.Record.Context))).ToList();
+		return LineOwnership.Rules.Owned(lines, paths);
+	}
+
 	/// <summary>
 	/// The open line that owns <paramref name="path"/>, other than <paramref name="except"/> and the line
 	/// <paramref name="except"/> is stacked on; null when none does.

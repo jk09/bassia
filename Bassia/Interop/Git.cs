@@ -7,6 +7,7 @@ using System.Text;
 using Bassia.Core.Model;
 using Bassia.Core.Storage;
 using Bassia.Core.Version;
+using Bassia.Core.Workspaces;
 
 /// <summary>A git command that failed, or git that is not installed.</summary>
 internal sealed class GitException(string message) : Exception(message);
@@ -200,15 +201,27 @@ internal sealed class GitImporter(Monorepo monorepo)
 			// One timeline across repositories: oldest first, a repository's own order kept on equal times.
 			commits = commits.Select((commit, index) => (commit, index)).OrderBy(item => item.commit.Time).ThenBy(item => item.index).Select(item => item.commit).ToList();
 			var name = await monorepo.Repo.FreeWorkspaceNameAsync("import-" + DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture), ct);
+			// Before anything lands: an import that stopped half-way could not be continued.
+			var incoming = sources.ToDictionary(source => source, _ => new HashSet<string>(StringComparer.Ordinal));
 			foreach (var commit in commits)
 			{
-				// Before anything lands: an import that stopped half-way could not be continued.
-				var names = TreeNames.ProblemsOf((await ListTreeAsync(commit.GitDir, commit.Sha, [], ct)).Keys);
+				var files = (await ListTreeAsync(commit.GitDir, commit.Sha, [], ct)).Keys;
+				incoming[commit.Source].UnionWith(files);
+				var names = TreeNames.ProblemsOf(files);
 				if (names.Count > 0)
 				{
 					throw new MonorepoException($"Commit {commit.Sha[..10]} of {commit.Source.Url} has {names.Count} path(s) that not every machine can hold: {TreeNames.Describe(names)}. Nothing was imported. " +
 						(history ? "Import only its newest commit (without -history) or fewer commits (-limit <n>), or rename them in git first." : "Rename them in git first."));
 				}
+			}
+
+			var paths = incoming.SelectMany(item => item.Value.Select(path => PathNames.Join(item.Key.Prefix, path))).Order(StringComparer.Ordinal).ToList();
+			if (await new LineService(monorepo.Repo).OwnedAsync(paths, ct: ct) is { Count: > 0 } owned)
+			{
+				var lines = owned.Select(path => $"'{path.Line.Name}'").Distinct().ToList();
+				throw new MonorepoException($"Open line{(lines.Count == 1 ? "" : "s")} {string.Join(", ", lines)} own{(lines.Count == 1 ? "s" : "")} {owned.Count} path(s) to import " +
+					$"({ContextBoundaryException.List(owned.Select(path => path.Path).ToList())}), and only a line lands its subtree on mainline. Nothing was imported. " +
+					"Import into other folders with -prefix, or close the line first ('bassia line close <line>').");
 			}
 
 			var workspace = await monorepo.Workspaces.Service.CreateAsync(name, monorepo.User, intent: "import", ct: ct);

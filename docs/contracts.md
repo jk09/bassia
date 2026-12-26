@@ -57,6 +57,7 @@ is one to report:
 | CM | `IConflictMarkers` | its docs; "Workspaces" (Sync): a conflict is resolved once its marker lines are gone |
 | RP | `IRecordedPaths` | its docs; `RepoPolicy.DefaultIgnore`; "Workspaces": what a snapshot records |
 | TN | `ITreeNames` | its docs; "Landing on mainline": names every machine can hold |
+| LO | `ILineOwnership` | its docs; "Lines": what an open line owns, only it lands on mainline |
 | CH | `IChunker` | `Chunker`, `ChunkParameters`; "Architecture" (FastCDC) |
 | LP | loops (`ContractChecks.Loop`) | the loop's method: `Chunker.Split`, `PathNameRules.Ancestors`, `LineDiff.Matches`, `Tree.Find`, `Tree.Of`, `Trees.DiffAsync`, `Repository.MainAtSeqAsync`, `Repository.EnsureIndexedAsync` |
 
@@ -274,6 +275,15 @@ is one to report:
 | TN-3 | post | always | `Problem` | a name that differs only by case from a neighbour is refused |
 | TN-4 | post | always | `Problem` | .git is refused in any case, and so are the names Windows takes for it |
 | TN-5 | post | always | `Problem` | every other name is accepted |
+
+### LO - `ILineOwnership`
+
+| Id | Kind | Checked | Members | Spec |
+| --- | --- | --- | --- | --- |
+| LO-1 | pre, throws ArgumentNullException | always | `Owned` | the lines and paths are given |
+| LO-2 | post | always | `Owned` | exactly the paths a line owns are reported, in order |
+| LO-3 | post | always | `Owned` | the line reported for a path is an open one that owns it |
+| LO-4 | post | always | `Owned` | no line owns the root's `.bassia.toml` |
 
 ### CH - `IChunker`
 

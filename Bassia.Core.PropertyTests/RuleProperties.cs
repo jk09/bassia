@@ -4,6 +4,7 @@ using Bassia.Core.Model;
 using Bassia.Core.Storage;
 using Bassia.Core.Text;
 using Bassia.Core.Version;
+using Bassia.Core.Workspaces;
 
 /// <summary>Properties of the path rules (<see cref="IPathNames"/>, contracts PN-*).</summary>
 [Properties(Arbitrary = [typeof(Generators)], MaxTest = 300)]
@@ -73,6 +74,26 @@ public sealed class TreeNamesProperties
 	[Property]
 	public Property Problem_keeps_the_contracts(FolderNames folder) =>
 		DbcPropertyTest.Check(() => Dbc.Make<ITreeNames>(new TreeNameRules()), t => t.Problem(folder.Name, folder.Names));
+}
+
+/// <summary>Properties of which paths open lines own (<see cref="ILineOwnership"/>, contracts LO-*).</summary>
+[Properties(Arbitrary = [typeof(Generators)], MaxTest = 300)]
+public sealed class LineOwnershipProperties
+{
+	private static ILineOwnership Make() => Dbc.Make<ILineOwnership>(new LineOwnershipRules());
+
+	[Property]
+	public Property Owned_keeps_the_contracts(OpenLine[] lines, LinePath[] paths) =>
+		DbcPropertyTest.Check(Make, o => o.Owned(lines, paths.Select(path => path.Value).ToList()));
+
+	/// <summary>The rule an import relies on: every file below a folder that a line owns whole is that line's.</summary>
+	[Property]
+	public bool Every_file_under_a_lines_folder_is_owned(LinePath folder, LinePath[] files)
+	{
+		var line = new OpenLine("team", new ContextSpec([folder.Value + "/", "~*"]));
+		var paths = files.Select(file => PathNames.Join(folder.Value, file.Value)).ToList();
+		return Make().Owned([line], paths).SequenceEqual(paths.Select(path => new OwnedPath(path, line)));
+	}
 }
 
 /// <summary>Properties of the conflict markers (<see cref="IConflictMarkers"/>, contracts CM-*).</summary>
