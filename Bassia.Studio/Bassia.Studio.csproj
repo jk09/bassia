@@ -20,7 +20,9 @@
 
   <ItemGroup>
     <PackageReference Include="Azure.ResourceManager.AppContainers" Version="1.6.0" />
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.14" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.16" />
+    <!-- Pinned over the 10.0.2 that Microsoft.IdentityModel.Tokens asks for, which has a published advisory (GHSA-jhxf-6qff-p2jg). -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 
 </Project>

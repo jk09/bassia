@@ -51,6 +51,10 @@ internal sealed record ServerOptions
 	/// </summary>
 	public string? Postgres { get; init; }
 
+	/// <summary>The PostgreSQL connection string; an <see cref="ArgumentException"/> naming the switch when none was given.</summary>
+	internal string RequiredPostgres => Postgres
+		?? throw new ArgumentException("-postgres <connection string> is required (or BASSIA_SERVER_POSTGRES): bassia-server keeps its state in PostgreSQL.");
+
 	/// <summary>
 	/// What the server does about its PostgreSQL schema on start: <c>auto</c> (the default) migrates it under an advisory
 	/// lock; <c>verify</c> changes nothing and refuses to start unless the schema is usable, for deployments that run

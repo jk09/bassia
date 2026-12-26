@@ -168,6 +168,7 @@ The commands removed with the component graph (`component`, `graph`, `tag`, `bra
 | Workspaces | `workspace create <name> [-path <dir>] [-on <workspace>] [-intent <text>] [-context <rules>] [-materialize full\|lazy]`, `workspace clone -from <w> -name <n> [-context <rules>] [-materialize ...]`, `workspace checkout <w> [-materialize ...]`, `workspace context [<w>] [-set\|-add\|-remove <rules>]`, `workspace mount [<w>]`, `workspace unmount [<w>]`, `workspace list [-all [-limit <n>]]`, `workspace conflicts`, `workspace overlaps [-path <p>]`, `workspace show`, `workspace status`, `workspace diff [-patch] [-path <p>]`, `workspace snapshot`, `workspace describe -intent <text>`, `workspace check [-strict -reads <p>,...] [-lease-token <id:token>,...] [-allow-markers]`, `workspace land [-keep] [-strict -reads ...] [-lease-token ...] [-allow-markers]`, `workspace sync`, `workspace undo`, `workspace restore -op <op>`, `workspace revert (-path <p>,... \| -all)`, `workspace log [-limit <n>]`, `workspace close [-abandon] [-remove [-force]]` |
 | Lines | `line create <name> -context <rules> [-intent <text>]`, `line list`, `line show <line>`, `line log <line> [-limit <n>]`, `line deliver <line> [-check] [-lease-token <id:token>,...]`, `line sync <line>`, `line close <line> [-abandon]` |
 | Mainline | `mainline log [-limit <n>] [-path <p>]`, `mainline show [-seq <n>] [-patch]`, `mainline ls [<path>] [-seq <n>]`, `mainline cat <path> [-seq <n>]`, `mainline changed -since <seq> [-prefix <p>]`, `mainline restore -seq <n>` |
+| Identity and tokens (on a server) | `whoami`, `token issue -user <name> -role reader\|contributor\|admin\|service [-label <text>] [-expires-days <n>]`, `token list`, `token revoke -id <token-id>` |
 | Leases | `lease list [-prefix <p>]`, `lease acquire <prefix> [-workspace <w>] [-mode exclusive\|intent] [-ttl <s>] [-wait <s>]`, `lease renew -id <id> -token <n>`, `lease release -id <id> -token <n>` |
 | Agentic runs | `agent start (-prompt <text> \| -run <command...>) [-workspace <w>] [-name <n>] [-on <w>] [-model <m>] [-land] [-keep] [-lease <p>,...] [-lease-wait <s>] [-detach]`, `agent list [-status <s>]`, `agent show`, `agent logs [-tail <n>]`, `agent wait [-timeout <s>]`, `agent stop`, `agent replay <run\|workspace> [-land]`, `agent job` (in a container: clone, then start or replay from `BASSIA_JOB_ARGS`) |
 | Git | `import -git <url\|path>,... [-prefix <folder>,...] [-history] [-limit <n>]`, `export -git <dir> [-branch <b>]` |
@@ -425,7 +426,7 @@ min_similarity = 0.5               # both sides must keep this share of the base
 | --- | --- |
 | `replay` (default) | The landing is refused as `needs-replay` with the paths and the new head. `bassia agent replay` re-runs the task from the change's recipe on the new head, in a new workspace that keeps the change id. |
 | `textmerge` | A line-based three-way merge, only while both sides stay similar to the base and the merge is clean; otherwise as `replay`. For hand-edited docs and configuration. |
-| `semantic` | A language-aware merge driver (`merge.semantic_driver`, weave's `weave-driver` by default) merges edits to disjoint entities. At landing the result is machine-merged and lands only after the validation hook (`land.validate` locally, `-validate` on the server) passes; without a hook, as `replay`. `workspace sync` uses the driver too. |
+| `semantic` | A language-aware merge driver (`merge.semantic_driver`, weave's `weave-driver` by default) merges edits to disjoint entities. At landing the result is machine-merged and lands only after the validation hook (`land.validate` locally, `-validate` on the server) passes; without a hook, as `replay`. On the server, `-semantic-driver <command>\|off` sets the driver. `workspace sync` uses the driver too. |
 | `conflict` | Stored as a conflict in the workspace by `sync`; mainline refuses conflicts until they are resolved. |
 
 ## Subtree lines
@@ -583,7 +584,7 @@ bassia-server -data /var/lib/bassia -url http://0.0.0.0:8080 -public-url https:/
   Contributor* on the container, and *Storage Blob Delegator* on the account to sign SAS URLs with a user delegation
   key. `-azure-connection <string>` uses an account connection string instead (also Azurite's development string),
   and creates the container (`-azure-container`, default `bassia`) if it is missing. Objects are block blobs under
-  `-azure-prefix` (default `objects/`), keyed by hash prefix. Chunks of 256 KiB and more move between clients and the
+  `-azure-prefix` (default `objects/`; `-bucket-prefix` sets it for S3 and Azure alike), keyed by hash prefix. Chunks of 256 KiB and more move between clients and the
   container directly on SAS URLs valid for 30 minutes; the server never proxies them.
 - **PostgreSQL**: `-postgres <connection string>` (PostgreSQL 13 or later), the same as on any server. The tables (`bassia_heads`,
   `bassia_paths`, `bassia_meta`, `bassia_leases`, `bassia_lease_queue`, `bassia_workspaces`, `bassia_workspace_paths`, `bassia_mainline`, `bassia_objects`, sequence `bassia_fencing`) are created and migrated on start
@@ -910,7 +911,7 @@ changes the outcome of the command. The choice is stored in `feedback.toml` in t
 
 ## Architecture
 
-Bassia has five projects; each depends only on the ones before it.
+Bassia has four product projects, each depending only on the ones before it, and the projects that test and measure them.
 
 1. **`Bassia.Core`** - the version core. It may not reference an HTTP client, a cloud SDK or a database driver (a test
    checks its references).
@@ -948,13 +949,16 @@ Bassia has five projects; each depends only on the ones before it.
    (`Platform`).
 3. **`Bassia.Server`** - `bassia-server`: the same core over the server's stores, the Web API (the RPC surface),
    signed blob URLs and the watch stream.
-4. **`Bassia.Tests`** - unit tests of the core (property tests over the tree algebra, landing, leases, workspaces on
+4. **`Bassia.Studio`** - Bassia Studio, the web UI: a Blazor Server application that works on a server through the core
+   over the remote stores, as a clone does.
+5. **`Bassia.Core.PropertyTests`** - FsCheck property tests of the contracts in [contracts.md](contracts.md).
+6. **`Bassia.Tests`** - unit tests of the core (property tests over the tree algebra, landing, leases, workspaces on
    disk, garbage collection), the store contract over memory and PostgreSQL, the CLI in-process on local monorepos, the
    server in-process with clients over HTTP (on PostgreSQL), and git interop.
-6. **`Bassia.Scenarios`** - scenario tests: the command line driven as people and agents use it, grouped by user
+7. **`Bassia.Scenarios`** - scenario tests: the command line driven as people and agents use it, grouped by user
    scenario, against a `bassia-server` on memory blobs and PostgreSQL (see "Test"). `Bassia.Scenarios.Agent` is the
    deterministic stand-in for Claude Code that its agent scenarios run.
-5. **`Bassia.LoadTest`** - `bassia-loadtest`, the load harness: it hosts a `bassia-server`, seeds a synthetic monorepo
+8. **`Bassia.LoadTest`** - `bassia-loadtest`, the load harness: it hosts a `bassia-server`, seeds a synthetic monorepo
    and measures what each operation costs under many agents (see "Load harness").
 
 
@@ -1047,9 +1051,9 @@ in `.bassia/repo.toml`.
 
 ### Formal model of landing
 
-`proofs/` holds a [Lean 4](https://lean-lang.org/) model of the storage contract's landing operations - publishing a
-working copy (`IComponentWorkspace.PublishAsync`, fast-forward only) and advancing an integration
-(`IComponentStorage.MoveBranchesAsync`, compare-and-swap, all or none) - with machine-checked proofs that landing puts
+`proofs/` holds a [Lean 4](https://lean-lang.org/) model of landing, written for the earlier git-component design, whose
+interfaces the code no longer has: publishing a working copy (fast-forward only) and advancing an integration
+(compare-and-swap, all or none). It does not model `LandingService`. It comes with machine-checked proofs that landing puts
 exactly the committed tree at the branch's tip, never changes or loses a commit the store held, keeps everything the
 old tip reached reachable, and, without merge commits, makes the branch's history the new trees followed by every
 earlier one. `proofs/README.md` lists the theorems and what the model leaves out; CI checks them on every change under
@@ -1061,7 +1065,7 @@ earlier one. `proofs/README.md` lists the theorems and what the model leaves out
 git submodule update --init                           # ContractCheck (external/ContractExpressions), once per clone
 dotnet build
 dotnet run --project Bassia -- help                   # the CLI
-dotnet run --project Bassia.Server -- -data ./data    # the server
+dotnet run --project Bassia.Server -- -data ./data -postgres "<connection string>"   # the server
 ```
 
 ### Packages

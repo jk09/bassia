@@ -39,6 +39,16 @@ public sealed class ServerStateOptionTests : IDisposable
 		var error = Assert.Throws<ArgumentException>(() => new ServerApp(new ServerOptions { Data = temp.Combine("server") }));
 		Assert.Contains("-postgres", error.Message);
 	}
+
+	[Theory]
+	[InlineData("serve")]
+	[InlineData("gc")]
+	[InlineData("scrub")]
+	public async Task TheProgramWithoutAPostgresConnectionString_IsAUsageError(string command)
+	{
+		string[] options = ["-data", temp.Combine("server")];
+		Assert.Equal(2, await Bassia.Server.Program.Main(command == "serve" ? options : [command, .. options]));
+	}
 }
 
 /// <summary>A bassia-server in-process over the local-disk mock blob storage and PostgreSQL, and clients talking to it over HTTP.</summary>

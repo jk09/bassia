@@ -13,7 +13,7 @@
 
   <ItemGroup>
     <PackageReference Include="Blake3" Version="3.0.2" />
-    <PackageReference Include="System.Formats.Cbor" Version="10.0.14" />
+    <PackageReference Include="System.Formats.Cbor" Version="10.0.16" />
     <PackageReference Include="Tomlyn.Signed" Version="2.10.1" />
   </ItemGroup>
 
