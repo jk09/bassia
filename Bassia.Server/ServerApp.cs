@@ -44,8 +44,7 @@ internal sealed class ServerApp : IAsyncDisposable
 		this.options = options;
 		Directory.CreateDirectory(options.Data);
 		signingKey = LoadKey(Path.Combine(options.Data, "blob.key"));
-		State = new PostgresState(options.Postgres
-			?? throw new ArgumentException("-postgres <connection string> is required (or BASSIA_SERVER_POSTGRES): bassia-server keeps its state in PostgreSQL."), options.Migrate);
+		State = new PostgresState(options.RequiredPostgres, options.Migrate);
 		if (options.Storage.Equals("azure", StringComparison.OrdinalIgnoreCase))
 		{
 			var azure = options.AzureConnection is { } connection

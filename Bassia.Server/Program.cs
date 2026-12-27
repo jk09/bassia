@@ -58,7 +58,7 @@ internal static class Program
 			}
 
 			var options = ServerOptions.Parse(rest);
-			await CheckSchemaAsync(options.Postgres);
+			await CheckSchemaAsync(options.RequiredPostgres);
 			await using var server = new ServerApp(options);
 			switch (command)
 			{
